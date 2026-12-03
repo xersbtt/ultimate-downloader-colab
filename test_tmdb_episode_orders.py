@@ -166,7 +166,8 @@ class DownloaderOrderTests(unittest.TestCase):
             '/tv/123/episode_groups': {'results': GROUP_LIST},
             '/tv/episode_group/split': GROUP,
             '/tv/123/season/1': {'episodes': [{'episode_number': number} for number in range(1, 5)]}}[path])
-        self.ns.update(pending_queue=self.tasks, _selected_queue_indices=lambda: self.selected,
+        self.ns.update(pending_queue=self.tasks, _highlighted_queue_indices=lambda: self.selected,
+                       _selected_queue_indices=lambda: self.selected,
                        tmdb_is_enabled=lambda: True, get_tmdb_match=self.matches.get,
                        _match_cache_key=lambda name: name, _tmdb_match_cache=self.matches,
                        _tmdb_get=self.get, _tmdb_episode_order_cache={}, _episode_order_show_id=None,

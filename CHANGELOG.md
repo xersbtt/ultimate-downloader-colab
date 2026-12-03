@@ -2,6 +2,24 @@
 
 All notable changes to Ultimate Downloader are documented here.
 
+## v7.4
+
+### RapidSeedbox Swift
+
+- **Individual Web File Browser links.** Resolve copied Swift File Browser `/view/…`, `/edit/…`, and `/api/files/cat?path=…` URLs directly over SFTP alongside `/files/…` folder links, with deduplication across formats. Share links (`?share=…`, `/s/…`), bare viewer paths, embedded credentials, and path traversal remain rejected or ignored.
+
+### Queue table
+
+- **Independent row highlighting and download checkboxes.** Clicking a row outside its checkbox highlights files for **Fix Match**, **Force Name / Year**, **Episode order**, **Route as**, **Force Season**, **Renumber**, **Part**, **Apply Changes**, **Up**, **Down**, and **Remove** without checking or unchecking files for download. Checkboxes, the header checkbox, **Select All**, **None**, `Space`, and `Shift`-click on checkboxes control only which files download (**Start Download**, **Download Subtitles**, and **Add to Download**). Sorting, reordering, removing highlighted rows, refreshing previews, and appending new links preserve both states independently by task ID.
+- **Mouse drag-to-highlight.** Click and drag across rows outside checkboxes to highlight a contiguous range, hold `Ctrl/Cmd` while dragging to add another range, and auto-scroll smoothly near the top or bottom edge of the queue box. Changes sync once on mouse release while keeping checkboxes, touch scrolling, and right-clicks unaffected.
+
+### Verification
+
+- Local regression checks cover RapidSeedbox `/view/`, `/edit/`, and `/api/files/cat?path=` resolution, deduplication, and validation; independent download checkboxes vs. row highlighting across edits, reordering, sorting, removal, and downloads; mouse drag-to-highlight and keyboard/checkbox interactions in Node.js; and the full release test suite.
+- See [the release checklist](RELEASING.md) for the test command and live Colab smoke test.
+
+---
+
 ## v7.3
 
 ### RapidSeedbox Swift

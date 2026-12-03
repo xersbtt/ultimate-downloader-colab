@@ -38,6 +38,7 @@ class QueueEditingTests(unittest.TestCase):
         tree = ast.parse(path.read_text(encoding='utf-8'))
         names = {
             'DownloadTask', 'update_queue_display', '_selected_queue_indices',
+            '_highlighted_queue_indices',
             '_strip_size_suffix', '_split_subtitle_lang', '_match_cache_key',
             'sanitize_filename', '_number_rows_sequentially', '_parse_episode_range',
             '_set_episode_overrides', '_apply_queue_overrides', 'apply_queue_changes',
@@ -45,7 +46,7 @@ class QueueEditingTests(unittest.TestCase):
             'clear_season_override', 'apply_renumber', 'clear_renumber',
             'apply_name_override', 'clear_name_override', 'apply_part_override',
             'remove_part_override', 'apply_route_override', 'clear_route_override',
-            'queue_sort_alpha', 'queue_remove_selected',
+            'queue_sort_alpha', 'queue_remove_selected', 'queue_move_up', 'queue_move_down',
         }
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
                  and n.name in names]
@@ -81,7 +82,11 @@ class QueueEditingTests(unittest.TestCase):
         self.select(1, 2, 3)
 
     def select(self, *indices):
-        self.ns['queue_list'].value = tuple(self.ns['queue_list'].options[i] for i in indices)
+        values = tuple(self.ns['queue_list'].options[i] for i in indices)
+        if hasattr(self.ns['queue_list'], 'highlighted'):
+            self.ns['queue_list'].highlighted = values
+        else:
+            self.ns['queue_list'].value = values
 
     def test_every_individual_edit_and_clear_keeps_selection(self):
         operations = [
@@ -103,7 +108,7 @@ class QueueEditingTests(unittest.TestCase):
                 if widget:
                     self.ns[widget].value = value
                 self.ns[handler]()
-                self.assertEqual(self.ns['_selected_queue_indices'](), [1, 2, 3])
+                self.assertEqual(self.ns['_highlighted_queue_indices'](), [1, 2, 3])
 
     def test_combined_edit_changes_only_selection_and_pairs_subtitle_ranges(self):
         self.ns['queue_name_input'].value = 'Correct Show'
@@ -117,7 +122,7 @@ class QueueEditingTests(unittest.TestCase):
         self.ns['update_queue_display'] = refresh
         self.ns['apply_queue_changes']()
         refresh.assert_called_once()
-        self.assertEqual(self.ns['_selected_queue_indices'](), [1, 2, 3])
+        self.assertEqual(self.ns['_highlighted_queue_indices'](), [1, 2, 3])
         self.assertEqual([vars(self.rows[0]), vars(self.rows[4])], before)
         for row, episode, end, part in zip(self.rows[1:4], (7, 7, 10), (9, 9, None), (2, 2, 3)):
             self.assertEqual((row.name_override, row.year_override, row.season_override),
@@ -143,7 +148,7 @@ class QueueEditingTests(unittest.TestCase):
                 self.assertEqual(self.ns['_name_override_cache'], {})
                 self.assertEqual(self.ns['queue_name_input'].value, 'Draft Show')
                 self.assertEqual(self.ns[widget].value, value)
-                self.assertEqual(self.ns['_selected_queue_indices'](), [1, 2, 3])
+                self.assertEqual(self.ns['_highlighted_queue_indices'](), [1, 2, 3])
                 self.ns[widget].value = ''
 
     def test_failed_match_leaves_other_edits_pending(self):
@@ -169,7 +174,7 @@ class QueueEditingTests(unittest.TestCase):
         self.ns['apply_queue_changes']()
         self.ns['update_queue_display']()
         self.ns['queue_sort_alpha']()
-        self.assertEqual(self.ns['queue_list'].value, ())
+        self.assertEqual(self.ns['_highlighted_queue_indices'](), [])
         self.assertTrue(all(t.name_override is None for t in self.rows))
         self.ns['update_queue_display'](preserve_selection=False)
         self.assertEqual(len(self.ns['queue_list'].value), 5)
@@ -178,7 +183,7 @@ class QueueEditingTests(unittest.TestCase):
         self.select(1)
         self.ns['queue_remove_selected']()
         self.assertEqual(len(self.ns['pending_queue']), 4)
-        self.assertEqual(self.ns['queue_list'].value, ())
+        self.assertEqual(self.ns['_highlighted_queue_indices'](), [])
 
     def test_unresolved_filename_prevents_partial_combined_edit(self):
         self.rows[1].filename = ''

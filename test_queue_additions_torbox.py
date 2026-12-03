@@ -197,7 +197,7 @@ class AppendQueueTests(unittest.TestCase):
     def setUp(self):
         self.ns = base_namespace()
         load_definitions(self.ns, 'DownloadTask', '_strip_size_suffix', '_queue_task_key',
-                         '_selected_queue_indices', 'update_queue_display',
+                         '_selected_queue_indices', '_highlighted_queue_indices', 'update_queue_display',
                          'show_queue_preview', 'queue_add_links', 'on_resolve_links', '_resolve_queue_links')
         self.ns.update(queue_list=SelectionWidget(), pending_queue=[], _live_batch=None,
                        _queue_dest_preview=lambda task: None, get_tmdb_match=lambda name: None,

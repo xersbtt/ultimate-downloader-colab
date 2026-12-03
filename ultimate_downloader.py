@@ -28,7 +28,7 @@ import ipywidgets as widgets
 from IPython.display import display, clear_output, HTML, JSON
 from urllib.parse import urlparse, urljoin, unquote, parse_qs, quote
 
-APP_VERSION = "7.3"
+APP_VERSION = "7.4"
 
 try:
     from google.colab import drive
@@ -1164,13 +1164,15 @@ load_dir_settings()
 _QUEUE_TABLE_CSS = """
 .ud-queue { --ud-text: #202124; --ud-surface: #ffffff; --ud-alternate: #f8fafc;
   --ud-header: #f1f3f5; --ud-border: #cbd5e1; --ud-hover: #edf5ff;
-  --ud-selected: #d9eaff; --ud-selected-text: #162d46; --ud-muted: #52606d;
+  --ud-selected: #d9eaff; --ud-selected-text: #162d46; --ud-accent: #1967d2;
+  --ud-muted: #52606d;
   font: 13px system-ui, sans-serif; color: var(--ud-text); background: var(--ud-surface);
   color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   .ud-queue { --ud-text: #e8eaed; --ud-surface: #202124; --ud-alternate: #27292d;
     --ud-header: #303238; --ud-border: #59616d; --ud-hover: #303e50;
-    --ud-selected: #244b76; --ud-selected-text: #ffffff; --ud-muted: #bac4d0;
+    --ud-selected: #244b76; --ud-selected-text: #ffffff; --ud-accent: #8ab4f8;
+    --ud-muted: #bac4d0;
     color-scheme: dark; }
 }
 .ud-queue .ud-scroll { overflow: auto; height: 280px; border: 1px solid var(--ud-border);
@@ -1182,11 +1184,13 @@ _QUEUE_TABLE_CSS = """
 .ud-queue th { position: sticky; top: 0; z-index: 1; background: var(--ud-header); color: var(--ud-text);
   font-weight: 600; user-select: none; }
 .ud-queue .ud-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
-.ud-queue tbody tr { cursor: pointer; }
+.ud-queue tbody tr { cursor: pointer; user-select: none; }
 .ud-queue tbody td { background: var(--ud-surface); color: var(--ud-text); }
 .ud-queue tbody tr:nth-child(even) td { background: var(--ud-alternate); }
+.ud-queue tbody tr[data-checked=false] td { color: var(--ud-muted); }
 .ud-queue tbody tr:hover td { background: var(--ud-hover); color: var(--ud-text); }
 .ud-queue tbody tr[aria-selected=true] td { background: var(--ud-selected); color: var(--ud-selected-text); }
+.ud-queue tbody tr[aria-selected=true] td:first-child { box-shadow: inset 3px 0 0 var(--ud-accent); }
 .ud-queue tbody tr:focus { outline: 2px solid #4285f4; outline-offset: -2px; }
 .ud-queue input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle;
   margin: 0 8px 0 0; accent-color: #1967d2; cursor: pointer; }
@@ -1214,15 +1218,15 @@ export default {
     table.insertBefore(colgroup, table.firstChild);
     const body = table.createTBody();
     const help = document.createElement('div'); help.className = 'ud-help';
-    help.textContent = 'Click anywhere on a row to select or deselect that file. Shift-click adds a range. Arrow keys move focus; Space toggles selection. Use the header checkbox to select or clear all. Drag header dividers to resize; double-click to fit.';
+    help.textContent = 'Checkboxes control which files download (Shift-click checks a range; Space toggles the focused row). Click or drag rows to highlight for editing or moving (Shift-click for range, Ctrl/Cmd-click or drag to add, Ctrl/Cmd+A for all, Esc to clear). Drag header dividers to resize; double-click to fit.';
     scroll.append(table); root.append(scroll, help); el.append(root);
     const abort = new AbortController();
     const listen = (node, event, fn) => node.addEventListener(event, fn, {signal: abort.signal});
     const clamp = (width, i) => Math.max(columns[i][2], Math.min(2000, Number(width) || defaults[i]));
-    let widths = defaults.slice(), anchor = null, active = null;
-    let rowNodes = new Map(), resizeState = null;
+    let widths = defaults.slice(), anchor = null, checkAnchor = null, active = null;
+    let rowNodes = new Map(), resizeState = null, dragState = null, suppressClick = false, autoScrollId = null;
     const selectAll = document.createElement('input'); selectAll.type = 'checkbox';
-    selectAll.setAttribute('aria-label', 'Select all files');
+    selectAll.setAttribute('aria-label', 'Check all files for download');
     function applyWidths() {
       [...colgroup.children].forEach((col, i) => { col.style.width = widths[i] + 'px'; });
       table.style.width = widths.reduce((sum, width) => sum + width, 0) + 'px';
@@ -1271,10 +1275,13 @@ export default {
     });
     function updateSelection() {
       const selected = new Set(model.get('selected_ids') || []);
+      const highlighted = new Set(model.get('highlighted_ids') || []);
       let count = 0;
       rowNodes.forEach(({tr, checkbox}, id) => {
-        const chosen = selected.has(id); count += chosen ? 1 : 0;
-        tr.setAttribute('aria-selected', String(chosen)); checkbox.checked = chosen;
+        const checked = selected.has(id); count += checked ? 1 : 0;
+        checkbox.checked = checked;
+        tr.dataset.checked = String(checked);
+        tr.setAttribute('aria-selected', String(highlighted.has(id)));
       });
       selectAll.checked = rowNodes.size > 0 && count === rowNodes.size;
       selectAll.indeterminate = count > 0 && count < rowNodes.size;
@@ -1285,43 +1292,167 @@ export default {
       model.set('selected_ids', (model.get('rows') || []).filter(row => chosen.has(row.id)).map(row => row.id));
       model.save_changes(); updateSelection();
     }
-    function choose(id, event) {
+    function setHighlight(ids, save = true) {
+      const chosen = new Set(ids);
+      model.set('highlighted_ids', (model.get('rows') || []).filter(row => chosen.has(row.id)).map(row => row.id));
+      if (save) model.save_changes();
+      updateSelection();
+    }
+    function commitHighlight(ids) { setHighlight(ids, true); }
+    function toggleDownload(id, event = {}) {
       const ids = (model.get('rows') || []).map(row => row.id);
-      let selected = new Set(model.get('selected_ids') || []);
+      const selected = new Set(model.get('selected_ids') || []);
+      const nextChecked = !selected.has(id);
+      if (event.shiftKey && checkAnchor && ids.includes(checkAnchor)) {
+        const a = ids.indexOf(checkAnchor), b = ids.indexOf(id);
+        ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(value => {
+          if (nextChecked) selected.add(value); else selected.delete(value);
+        });
+      } else {
+        if (nextChecked) selected.add(id); else selected.delete(id);
+        checkAnchor = id;
+      }
+      commitSelection(selected);
+    }
+    function highlightRow(id, event = {}) {
+      const ids = (model.get('rows') || []).map(row => row.id);
+      let highlighted;
       if (event.shiftKey && anchor && ids.includes(anchor)) {
         const a = ids.indexOf(anchor), b = ids.indexOf(id);
-        ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(value => selected.add(value));
+        const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+        highlighted = (event.ctrlKey || event.metaKey)
+          ? new Set([...(model.get('highlighted_ids') || []), ...range])
+          : new Set(range);
+      } else if (event.ctrlKey || event.metaKey) {
+        highlighted = new Set(model.get('highlighted_ids') || []);
+        if (highlighted.has(id)) highlighted.delete(id); else highlighted.add(id);
+        anchor = id;
       } else {
-        if (selected.has(id)) selected.delete(id); else selected.add(id);
+        highlighted = new Set([id]);
         anchor = id;
       }
-      active = id; commitSelection(selected);
+      active = id; commitHighlight(highlighted);
+    }
+    function stopAutoScroll() {
+      if (autoScrollId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(autoScrollId);
+      }
+      autoScrollId = null;
+    }
+    function rowAtPoint(clientX, clientY) {
+      if (typeof document === 'undefined' || !scroll?.getBoundingClientRect) return null;
+      const rect = scroll.getBoundingClientRect();
+      const x = Math.max(rect.left + 8, Math.min(rect.right - 8, clientX));
+      const y = Math.max(rect.top + 8, Math.min(rect.bottom - 8, clientY));
+      const hit = document.elementFromPoint(x, y);
+      const tr = hit?.closest?.('tr[data-id]');
+      return tr && body.contains(tr) ? tr : null;
+    }
+    function updateDrag(id) {
+      if (!dragState || !id || id === dragState.last) return;
+      const ids = (model.get('rows') || []).map(row => row.id);
+      if (!ids.includes(dragState.anchor) || !ids.includes(id)) return;
+      dragState.moved = true; dragState.last = id;
+      anchor = dragState.anchor; active = id;
+      const a = ids.indexOf(dragState.anchor), b = ids.indexOf(id);
+      const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+      setHighlight(dragState.additive ? [...dragState.base, ...range] : range, false);
+    }
+    function tickAutoScroll() {
+      autoScrollId = null;
+      if (!dragState || !scroll?.getBoundingClientRect) return;
+      const rect = scroll.getBoundingClientRect();
+      const edge = 28;
+      let delta = 0;
+      if (dragState.clientY < rect.top + edge) {
+        delta = -Math.ceil((rect.top + edge - dragState.clientY) / 3);
+      } else if (dragState.clientY > rect.bottom - edge) {
+        delta = Math.ceil((dragState.clientY - (rect.bottom - edge)) / 3);
+      }
+      if (!delta) return;
+      const before = scroll.scrollTop;
+      scroll.scrollTop += delta;
+      if (scroll.scrollTop !== before) {
+        const tr = rowAtPoint(dragState.clientX, dragState.clientY);
+        if (tr) updateDrag(tr.dataset.id);
+        autoScrollId = requestAnimationFrame(tickAutoScroll);
+      }
+    }
+    function finishDrag(event) {
+      if (!dragState || (event?.pointerId !== undefined && dragState.pointerId !== event.pointerId)) return;
+      const {moved, startId, last} = dragState;
+      dragState = null; stopAutoScroll();
+      if (moved) {
+        if (last === startId) {
+          suppressClick = true;
+          setTimeout(() => { suppressClick = false; }, 0);
+        }
+        commitHighlight(model.get('highlighted_ids') || []);
+        rowNodes.get(active)?.tr.focus({preventScroll: true});
+      }
     }
     listen(selectAll, 'change', () => commitSelection(selectAll.checked ? [...rowNodes.keys()] : []));
     // Delegate row events so replacing rows does not retain old nodes/listeners.
+    listen(body, 'pointerdown', event => {
+      suppressClick = false;
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      const tr = event.target.closest('tr[data-id]');
+      if (!tr || event.target.closest('input[type=checkbox]')) return;
+      const id = tr.dataset.id;
+      const ids = (model.get('rows') || []).map(row => row.id);
+      const startAnchor = (event.shiftKey && anchor && ids.includes(anchor)) ? anchor : id;
+      const additive = Boolean(event.ctrlKey || event.metaKey);
+      dragState = {
+        pointerId: event.pointerId, startId: id, anchor: startAnchor, last: id, moved: false,
+        additive, base: additive ? (model.get('highlighted_ids') || []).slice() : [],
+        clientX: event.clientX ?? 0, clientY: event.clientY ?? 0,
+      };
+    });
+    listen(window, 'pointermove', event => {
+      if (!dragState || (event.pointerId !== undefined && dragState.pointerId !== event.pointerId)) return;
+      dragState.clientX = event.clientX ?? 0; dragState.clientY = event.clientY ?? 0;
+      const hit = event.target?.closest?.('tr[data-id]');
+      const tr = (hit && body.contains(hit)) ? hit : rowAtPoint(dragState.clientX, dragState.clientY);
+      if (tr) updateDrag(tr.dataset.id);
+      if (autoScrollId === null && typeof requestAnimationFrame === 'function') {
+        autoScrollId = requestAnimationFrame(tickAutoScroll);
+      }
+    });
+    listen(window, 'pointerup', finishDrag);
+    listen(window, 'pointercancel', finishDrag);
     listen(body, 'click', event => {
+      if (suppressClick) { suppressClick = false; return; }
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
-      choose(tr.dataset.id, event); tr.focus({preventScroll: true});
+      if (event.target.closest('input[type=checkbox]')) {
+        toggleDownload(tr.dataset.id, event);
+        return;
+      }
+      highlightRow(tr.dataset.id, event); tr.focus({preventScroll: true});
     });
     listen(body, 'keydown', event => {
       const tr = event.target.closest('tr[data-id]'); if (!tr) return;
       const ids = [...rowNodes.keys()], index = ids.indexOf(tr.dataset.id);
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-        event.preventDefault(); commitSelection(ids);
+        event.preventDefault(); commitHighlight(ids);
+      } else if (event.key === 'Escape') {
+        event.preventDefault(); commitHighlight([]);
       } else if (event.key === ' ') {
-        event.preventDefault(); choose(tr.dataset.id, event);
+        event.preventDefault(); toggleDownload(tr.dataset.id, event);
       } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
         event.preventDefault();
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1 :
           Math.max(0, Math.min(ids.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
         if (event.shiftKey) {
           if (!anchor || !rowNodes.has(anchor)) anchor = tr.dataset.id;
-          choose(ids[next], event);
-        } else anchor = ids[next];
-        active = ids[next]; rowNodes.get(active).tr.focus();
+          highlightRow(ids[next], event);
+        } else {
+          highlightRow(ids[next]);
+        }
+        rowNodes.get(ids[next]).tr.focus();
       }
     });
     function renderRows() {
+      dragState = null; stopAutoScroll();
       const focused = body.contains(document.activeElement), top = scroll.scrollTop, left = scroll.scrollLeft;
       const fragment = document.createDocumentFragment(); rowNodes = new Map();
       const rows = model.get('rows') || [];
@@ -1334,7 +1465,7 @@ export default {
           const value = String(row[key] || ''); cell.title = value;
           if (!i) {
             checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.tabIndex = -1;
-            checkbox.setAttribute('aria-label', `Select ${row.name}`); cell.append(checkbox);
+            checkbox.setAttribute('aria-label', `Download ${row.name}`); cell.append(checkbox);
           }
           cell.append(document.createTextNode(value)); td.append(cell);
         });
@@ -1349,12 +1480,13 @@ export default {
       scroll.scrollTop = top; scroll.scrollLeft = left;
     }
     model.on('change:rows', renderRows); model.on('change:selected_ids', updateSelection);
-    model.on('change:column_widths', readWidths);
+    model.on('change:highlighted_ids', updateSelection); model.on('change:column_widths', readWidths);
     readWidths(); renderRows();
     return () => {
+      stopAutoScroll(); dragState = null;
       abort.abort(); model.off('change:rows', renderRows);
-      model.off('change:selected_ids', updateSelection); model.off('change:column_widths', readWidths);
-      root.remove();
+      model.off('change:selected_ids', updateSelection); model.off('change:highlighted_ids', updateSelection);
+      model.off('change:column_widths', readWidths); root.remove();
     };
   }
 };
@@ -1362,7 +1494,7 @@ export default {
 
 
 def _create_queue_widget():
-    """A resizable table with the old selection API used by queue actions."""
+    """A resizable table with separate download checkboxes and row highlights."""
     try:
         try:
             import anywidget
@@ -1384,6 +1516,7 @@ def _create_queue_widget():
             _css = _QUEUE_TABLE_CSS
             rows = traitlets.List(traitlets.Dict()).tag(sync=True)
             selected_ids = traitlets.List(traitlets.Unicode()).tag(sync=True)
+            highlighted_ids = traitlets.List(traitlets.Unicode()).tag(sync=True)
             column_widths = traitlets.List(traitlets.Int(), [72, 330, 110, 90, 480, 180]).tag(sync=True)
             _options = ()
 
@@ -1395,6 +1528,7 @@ def _create_queue_widget():
             def options(self, values):
                 self._options = tuple(values)
                 self.selected_ids = []
+                self.highlighted_ids = []
                 if not self._options:
                     self.rows = []
 
@@ -1412,6 +1546,18 @@ def _create_queue_widget():
                 selected = set(values)
                 self.selected_ids = [row['id'] for option, row in zip(self.options, self.rows)
                                      if option in selected]
+
+            @property
+            def highlighted(self):
+                highlighted = set(self.highlighted_ids)
+                return tuple(option for option, row in zip(self.options, self.rows)
+                             if row['id'] in highlighted)
+
+            @highlighted.setter
+            def highlighted(self, values):
+                highlighted = set(values)
+                self.highlighted_ids = [row['id'] for option, row in zip(self.options, self.rows)
+                                        if option in highlighted]
 
         return QueueTable(layout=widgets.Layout(width='100%', min_width='0', margin='0'))
     except Exception as e:
@@ -1521,11 +1667,11 @@ def _create_download_progress_panel(fallback):
 
 _per_task_accordion = _create_download_progress_panel(_per_task_accordion)
 
-btn_queue_up = widgets.Button(description="▲ Up", button_style='', layout=widgets.Layout(width='80px'))
-btn_queue_down = widgets.Button(description="▼ Down", button_style='', layout=widgets.Layout(width='80px'))
-btn_queue_select_all = widgets.Button(description="Select All", button_style='', layout=widgets.Layout(width='80px'))
-btn_queue_select_none = widgets.Button(description="None", button_style='', layout=widgets.Layout(width='60px'))
-btn_queue_remove = widgets.Button(description="Remove", button_style='danger', layout=widgets.Layout(width='70px'))
+btn_queue_up = widgets.Button(description="▲ Up", button_style='', tooltip='Move highlighted file(s) up', layout=widgets.Layout(width='80px'))
+btn_queue_down = widgets.Button(description="▼ Down", button_style='', tooltip='Move highlighted file(s) down', layout=widgets.Layout(width='80px'))
+btn_queue_select_all = widgets.Button(description="Select All", button_style='', tooltip='Check all files for download', layout=widgets.Layout(width='80px'))
+btn_queue_select_none = widgets.Button(description="None", button_style='', tooltip='Uncheck all files for download', layout=widgets.Layout(width='60px'))
+btn_queue_remove = widgets.Button(description="Remove", button_style='danger', tooltip='Remove highlighted file(s) from the queue', layout=widgets.Layout(width='70px'))
 btn_queue_sort = widgets.Button(description="Sort A-Z", button_style='', icon='sort-alpha-asc', tooltip='Sort queue alphabetically by filename', layout=widgets.Layout(width='90px'))
 queue_sort_ascending = True  # Track current sort direction
 btn_queue_start = widgets.Button(description="▶ Start Download", button_style='success', layout=widgets.Layout(width='130px'))
@@ -1553,7 +1699,7 @@ queue_options = widgets.HBox([subtitle_langs])  # Uses description for alignment
 # shows only when TMDB matching is enabled; the whole row only when auto-organise is
 # on — identity only matters when files are renamed and routed.
 tmdb_override_input = widgets.Text(placeholder='TMDB URL, tv:12345 / movie:12345, or a title to search', layout=widgets.Layout(width='300px'))
-btn_tmdb_match = widgets.Button(description='🔍 Match Selected', button_style='info', tooltip='Apply a TMDB match to the selected queue item(s)', layout=widgets.Layout(width='150px'))
+btn_tmdb_match = widgets.Button(description='🔍 Match Selected', button_style='info', tooltip='Apply a TMDB match to the highlighted queue item(s)', layout=widgets.Layout(width='150px'))
 btn_tmdb_clear = widgets.Button(description='✖ Clear Match', button_style='', tooltip='Remove the TMDB match — use filename parsing instead', layout=widgets.Layout(width='120px'))
 tmdb_group = widgets.HBox([
     widgets.HTML("<div style='text-align:right; padding-right:8px'><small><b>🎬 Fix Match:</b></small></div>", layout=widgets.Layout(width='115px')),
@@ -1561,7 +1707,7 @@ tmdb_group = widgets.HBox([
 ])
 queue_name_input = widgets.Text(placeholder='Name (forces folder/file name)', tooltip='Manual show/movie name — wins over TMDB naming while retaining its automatic library classification', layout=widgets.Layout(width='220px'))
 queue_year_input = widgets.Text(placeholder='Year', tooltip='Optional year for the folder name (e.g. 2025)', layout=widgets.Layout(width='70px'))
-btn_name_apply = widgets.Button(description='Set Name', button_style='info', tooltip='Force this name/year for the selected queue item(s)', layout=widgets.Layout(width='100px'))
+btn_name_apply = widgets.Button(description='Set Name', button_style='info', tooltip='Force this name/year for the highlighted queue item(s)', layout=widgets.Layout(width='100px'))
 btn_name_clear = widgets.Button(description='✖ Clear Name', button_style='', tooltip='Remove the forced name — use TMDB/filename detection again', layout=widgets.Layout(width='120px'))
 name_group = widgets.HBox([
     widgets.HTML("<small><b>&nbsp;&nbsp;✏️ Force Name:</b></small>"),
@@ -1570,7 +1716,7 @@ name_group = widgets.HBox([
 tmdb_episode_order = widgets.Dropdown(
     options=[('Original Air Date (standard)', '')], value='', description='Episode order:',
     style={'description_width': '115px'}, layout=widgets.Layout(width='650px'),
-    tooltip='Select one TMDB-matched show in the queue, load its orders, then apply an order to selected files. Used for absolute episode numbers with Season match.')
+    tooltip='Highlight one TMDB-matched show in the queue, load its orders, then apply an order to highlighted files. Used for absolute episode numbers with Season match.')
 btn_episode_orders = widgets.Button(description='Load episode orders', icon='list', layout=widgets.Layout(width='170px'))
 btn_episode_order_apply = widgets.Button(description='Apply Order', button_style='info', layout=widgets.Layout(width='120px'))
 identity_row = widgets.VBox([
@@ -1586,7 +1732,7 @@ route_dropdown = widgets.Dropdown(
     options=[('Auto', ''), ('TV Series', 'tv'), ('Anime Series', 'anime_series'),
              ('Movie', 'movie'), ('Anime Movie', 'anime_movie'), ('Downloads (as-is)', 'downloads')],
     value='', layout=widgets.Layout(width='150px'))
-btn_route_apply = widgets.Button(description='Apply Route', button_style='info', tooltip='Route the selected queue item(s) to this folder (Auto = clear the override)', layout=widgets.Layout(width='110px'))
+btn_route_apply = widgets.Button(description='Apply Route', button_style='info', tooltip='Route the highlighted queue item(s) to this folder (Auto = clear the override)', layout=widgets.Layout(width='110px'))
 btn_route_clear = widgets.Button(description='✖ Clear Route', button_style='', tooltip='Remove the forced route — detect the category again', layout=widgets.Layout(width='120px'))
 route_row = widgets.HBox([
     widgets.HTML("<div style='text-align:right; padding-right:8px'><small><b>🎯 Route as:</b></small></div>", layout=widgets.Layout(width='115px')),
@@ -1597,16 +1743,16 @@ route_row = widgets.HBox([
 # Manual season override (for batches whose filenames carry no season marker —
 # without this, season 2+ files parse as season 1 and get skipped as duplicates)
 season_override_input = widgets.Text(placeholder='e.g. 2', tooltip='Season number to force (0 = Specials)', layout=widgets.Layout(width='80px'))
-btn_season_apply = widgets.Button(description='Set Season', button_style='info', tooltip='Force this season for the selected queue item(s) — overrides filename parsing and TMDB mapping', layout=widgets.Layout(width='110px'))
+btn_season_apply = widgets.Button(description='Set Season', button_style='info', tooltip='Force this season for the highlighted queue item(s) — overrides filename parsing and TMDB mapping', layout=widgets.Layout(width='110px'))
 btn_season_clear = widgets.Button(description='✖ Clear Season', button_style='', tooltip='Remove the forced season — use filename/TMDB detection again', layout=widgets.Layout(width='130px'))
 renumber_start_input = widgets.Text(placeholder='1', tooltip='Episode number to start renumbering from (default 1). A range like 7-9 names the first file S01E07-E09 (multi-episode file); later files continue from E10', layout=widgets.Layout(width='60px'))
-btn_renumber = widgets.Button(description='Renumber', button_style='info', tooltip='Renumber the selected queue item(s) sequentially from this episode, in queue order — a video and its subtitle share one number', layout=widgets.Layout(width='100px'))
+btn_renumber = widgets.Button(description='Renumber', button_style='info', tooltip='Renumber the highlighted queue item(s) sequentially from this episode, in queue order — a video and its subtitle share one number', layout=widgets.Layout(width='100px'))
 btn_renumber_clear = widgets.Button(description='✖ Clear', button_style='', tooltip='Remove the forced episode numbers — use filename/TMDB detection again', layout=widgets.Layout(width='90px'))
 # Manual part suffix (multi-file episodes): append -ptN sequentially to the selected
 # rows, or strip a detected/forced suffix entirely — wins over Part X / 上篇 detection
 part_override_input = widgets.Text(placeholder='1', tooltip='Part number to start from (default 1)', layout=widgets.Layout(width='55px'))
-btn_part_apply = widgets.Button(description='Set Part', button_style='info', tooltip='Append -ptN sequentially to the selected item(s) in queue order (e.g. 1 → -pt1, -pt2, …) — a video and its subtitle share one number', layout=widgets.Layout(width='90px'))
-btn_part_remove = widgets.Button(description='✖ No Part', button_style='', tooltip='Strip any -ptN suffix from the selected item(s), detected or forced', layout=widgets.Layout(width='95px'))
+btn_part_apply = widgets.Button(description='Set Part', button_style='info', tooltip='Append -ptN sequentially to the highlighted item(s) in queue order (e.g. 1 → -pt1, -pt2, …) — a video and its subtitle share one number', layout=widgets.Layout(width='90px'))
+btn_part_remove = widgets.Button(description='✖ No Part', button_style='', tooltip='Strip any -ptN suffix from the highlighted item(s), detected or forced', layout=widgets.Layout(width='95px'))
 season_override_row = widgets.HBox([
     widgets.HTML("<div style='text-align:right; padding-right:8px'><small><b>🗂️ Force Season:</b></small></div>", layout=widgets.Layout(width='115px')),
     season_override_input, btn_season_apply, btn_season_clear,
@@ -1618,7 +1764,7 @@ season_override_row = widgets.HBox([
 
 btn_queue_apply_changes = widgets.Button(
     description='Apply Changes', button_style='primary', icon='check',
-    tooltip='Apply all filled text fields to the selected files together; blank fields stay unchanged',
+    tooltip='Apply all filled text fields to the highlighted files together; blank fields stay unchanged',
     layout=widgets.Layout(width='150px'))
 queue_edit_actions = widgets.HBox([
     btn_queue_apply_changes,
@@ -2290,6 +2436,8 @@ def update_queue_display(preserve_selection: bool = True):
     keeps the current row selection across edits and live settings refreshes.
     Only a newly loaded queue explicitly selects everything."""
     selected = set(_selected_queue_indices()) if preserve_selection else None
+    highlighted = (set(_highlighted_queue_indices())
+                   if preserve_selection and hasattr(queue_list, 'highlighted') else None)
     options = []
     rows = []
 
@@ -2359,10 +2507,13 @@ def update_queue_display(preserve_selection: bool = True):
     if hasattr(queue_list, 'set_rows'):
         queue_list.set_rows(rows)
     if selected is not None:
-        # Keep the user's selection across a live settings refresh (matched by row index)
+        # Keep the user's download checkboxes across a live settings refresh (matched by row index)
         queue_list.value = tuple(opt for i, opt in enumerate(options) if i in selected)
     else:
-        queue_list.value = tuple(options)  # Select all by default
+        queue_list.value = tuple(options)  # Check all for download by default
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = (tuple(opt for i, opt in enumerate(options) if i in highlighted)
+                                  if highlighted is not None else ())
 
 def _on_dest_setting_change(change):
     """Live-refresh the queue's destination previews when a setting that affects
@@ -2397,6 +2548,9 @@ def show_queue_preview(tasks: List[DownloadTask], mode: str, append: bool = Fals
     live = _running_live_batch() is not None
     selected_ids = {pending_queue[i].id for i in _selected_queue_indices()
                     if 0 <= i < len(pending_queue)} if append else set()
+    highlighted_ids = ({pending_queue[i].id for i in _highlighted_queue_indices()
+                        if 0 <= i < len(pending_queue)}
+                       if append and hasattr(queue_list, 'highlighted') else set())
     saved_subs = tuple(subtitle_langs.value) if append and any(
         t.link_type == 'youtube' for t in pending_queue) else None
     pending_queue = pending_queue + tasks if append else tasks.copy()
@@ -2426,6 +2580,9 @@ def show_queue_preview(tasks: List[DownloadTask], mode: str, append: bool = Fals
     update_queue_display(preserve_selection=False)
     queue_list.value = tuple(opt for opt, task in zip(queue_list.options, tasks)
                              if task.id in selected_ids)
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = tuple(opt for opt, task in zip(queue_list.options, tasks)
+                                       if task.id in highlighted_ids)
 
     # Hide subtitle and playlist options initially to prevent flash of old content
     queue_options.layout.display = 'none'
@@ -2652,60 +2809,70 @@ def hide_queue():
         _set_live_controls()
 
 def queue_move_up(b=None):
-    """Move selected items up in the queue."""
+    """Move highlighted items up in the queue without changing download checkboxes."""
     global pending_queue
-    selected = list(queue_list.value)
-    if not selected:
+    indices = sorted(i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue))
+    if not indices:
         return
-    indices = [int(s.split('.')[0]) - 1 for s in selected]
-    indices.sort()
+    checked_ids = {pending_queue[i].id for i in _selected_queue_indices() if 0 <= i < len(pending_queue)}
+    moved_ids = {pending_queue[i].id for i in indices}
     for idx in indices:
         if idx > 0 and idx - 1 not in indices:
             pending_queue[idx], pending_queue[idx-1] = pending_queue[idx-1], pending_queue[idx]
-    update_queue_display()
-    # Re-select moved items
-    new_selected = [queue_list.options[max(0, i-1)] for i in indices]
-    queue_list.value = tuple(new_selected)
+    update_queue_display(preserve_selection=False)
+    queue_list.value = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                             if task.id in checked_ids)
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                                       if task.id in moved_ids)
 
 def queue_move_down(b=None):
-    """Move selected items down in the queue."""
+    """Move highlighted items down in the queue without changing download checkboxes."""
     global pending_queue
-    selected = list(queue_list.value)
-    if not selected:
+    indices = sorted((i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)), reverse=True)
+    if not indices:
         return
-    indices = [int(s.split('.')[0]) - 1 for s in selected]
-    indices.sort(reverse=True)
+    checked_ids = {pending_queue[i].id for i in _selected_queue_indices() if 0 <= i < len(pending_queue)}
+    moved_ids = {pending_queue[i].id for i in indices}
     for idx in indices:
         if idx < len(pending_queue) - 1 and idx + 1 not in indices:
             pending_queue[idx], pending_queue[idx+1] = pending_queue[idx+1], pending_queue[idx]
-    update_queue_display()
-    # Re-select moved items
-    new_selected = [queue_list.options[min(len(pending_queue)-1, i+1)] for i in indices]
-    queue_list.value = tuple(new_selected)
+    update_queue_display(preserve_selection=False)
+    queue_list.value = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                             if task.id in checked_ids)
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                                       if task.id in moved_ids)
 
 def queue_select_all(b=None):
-    """Select all items in queue."""
+    """Check all items in queue for download."""
     queue_list.value = tuple(queue_list.options)
 
 def queue_select_none(b=None):
-    """Deselect all items in queue."""
+    """Uncheck all items in queue for download."""
     queue_list.value = ()
 
 def queue_remove_selected(b=None):
-    """Remove selected items from queue."""
+    """Remove highlighted items from queue while keeping other download checkboxes intact."""
     global pending_queue
-    selected = list(queue_list.value)
-    if not selected:
+    indices_to_remove = {i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)}
+    if not indices_to_remove:
+        print("⚠️ Highlight the file(s) to remove first")
         return
-    indices_to_remove = {int(s.split('.')[0]) - 1 for s in selected}
     removed = [t for i, t in enumerate(pending_queue) if i in indices_to_remove]
+    removed_ids = {t.id for t in removed}
+    checked_ids = {pending_queue[i].id for i in _selected_queue_indices()
+                   if 0 <= i < len(pending_queue)} - removed_ids
     pending_queue = [t for i, t in enumerate(pending_queue) if i not in indices_to_remove]
     live = _running_live_batch()
     if live:
         with live.lock:
             _forget_discarded_live_metadata(removed, live.all_tasks + pending_queue)
-    queue_list.value = ()  # Removed rows must not select the files taking their places.
-    update_queue_display()
+    update_queue_display(preserve_selection=False)
+    queue_list.value = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                             if task.id in checked_ids)
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = ()  # Removed rows must not highlight the files taking their places.
     if not pending_queue:
         hide_queue()
         print("📋 Queue is empty.")
@@ -2713,21 +2880,18 @@ def queue_remove_selected(b=None):
 def queue_sort_alpha(b=None):
     """Sort queue items alphabetically by filename, toggling between A-Z and Z-A."""
     global pending_queue, queue_sort_ascending
-    # Preserve selection: capture selected task IDs before sorting
-    selected_ids = set()
-    selected = list(queue_list.value)
-    if selected:
-        for s in selected:
-            idx = int(s.split('.')[0]) - 1
-            if 0 <= idx < len(pending_queue):
-                selected_ids.add(pending_queue[idx].id)
+    # Preserve both download checkboxes and row highlights by task ID across sorting
+    checked_ids = {pending_queue[i].id for i in _selected_queue_indices() if 0 <= i < len(pending_queue)}
+    highlighted_ids = ({pending_queue[i].id for i in _highlighted_queue_indices()
+                        if 0 <= i < len(pending_queue)}
+                       if hasattr(queue_list, 'highlighted') else set())
     pending_queue.sort(key=lambda t: (t.filename or t.url).lower(), reverse=not queue_sort_ascending)
-    update_queue_display()
-    # Restore selection by matching task IDs to new positions
-    if selected_ids:
-        new_selected = [opt for i, opt in enumerate(queue_list.options)
-                        if i < len(pending_queue) and pending_queue[i].id in selected_ids]
-        queue_list.value = tuple(new_selected)
+    update_queue_display(preserve_selection=False)
+    queue_list.value = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                             if task.id in checked_ids)
+    if hasattr(queue_list, 'highlighted'):
+        queue_list.highlighted = tuple(opt for opt, task in zip(queue_list.options, pending_queue)
+                                       if task.id in highlighted_ids)
     # Toggle direction for next click
     queue_sort_ascending = not queue_sort_ascending
     if queue_sort_ascending:
@@ -2767,7 +2931,7 @@ def start_from_queue(b=None, mode="video"):
     """Start downloading selected items from queue."""
     selected = list(queue_list.value)
     if not selected:
-        print("⚠️ No items selected! Select items to download.")
+        print("⚠️ No items checked for download! Check the files you want to download.")
         return
     
     # Get selected indices
@@ -3587,11 +3751,17 @@ def _apply_tmdb_overrides(tasks: List[DownloadTask]):
             _tmdb_match_cache[key] = ov
 
 def _selected_queue_indices() -> List[int]:
-    """0-based indices of the queue rows the user has selected."""
+    """0-based indices of the queue rows checked for download."""
     return [int(s.split('.')[0]) - 1 for s in queue_list.value]
 
+def _highlighted_queue_indices() -> List[int]:
+    """0-based indices of queue rows highlighted for editing and row actions.
+    Falls back to the download selection on the plain SelectMultiple widget."""
+    values = queue_list.highlighted if hasattr(queue_list, 'highlighted') else queue_list.value
+    return [int(s.split('.')[0]) - 1 for s in values]
+
 def apply_tmdb_override(b=None):
-    """Match Selected: resolve the Fix-Match input and apply it to selected rows."""
+    """Match Selected: resolve the Fix-Match input and apply it to highlighted rows."""
     if not tmdb_is_enabled():
         print("⚠️ Enable TMDB matching (Settings) and set an API key first")
         return
@@ -3599,9 +3769,9 @@ def apply_tmdb_override(b=None):
     if not text:
         print("⚠️ Enter a TMDB URL, tv:12345 / movie:12345, or a title to search")
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to correct first")
+        print("⚠️ Highlight the queue item(s) to correct first")
         return
     match = _resolve_tmdb_override(text)
     if not match:
@@ -3618,10 +3788,10 @@ def apply_tmdb_override(b=None):
     print(f"✅ Matched {len(indices)} item(s) → {label}")
 
 def clear_tmdb_override(b=None):
-    """Clear Match: drop the TMDB match for selected rows (use filename parsing)."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """Clear Match: drop the TMDB match for highlighted rows (use filename parsing)."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to clear first")
+        print("⚠️ Highlight the queue item(s) to clear first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3708,14 +3878,14 @@ def _apply_queue_overrides(tasks: List[DownloadTask], merge: bool = False):
 
 
 def apply_season_override(b=None):
-    """Set Season: force a season number for the selected queue rows."""
+    """Set Season: force a season number for the highlighted queue rows."""
     text = season_override_input.value.strip()
     if not text.isdigit():
         print("⚠️ Enter a season number first (e.g. 2 — use 0 for Specials)")
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to set the season for first")
+        print("⚠️ Highlight the queue item(s) to set the season for first")
         return
     season = int(text)
     for i in indices:
@@ -3728,10 +3898,10 @@ def apply_season_override(b=None):
     print(f"✅ Season {season:02d} forced for {len(indices)} item(s)")
 
 def clear_season_override(b=None):
-    """Clear Season: drop the forced season for the selected rows."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """Clear Season: drop the forced season for the highlighted rows."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to clear first")
+        print("⚠️ Highlight the queue item(s) to clear first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3818,9 +3988,9 @@ def apply_renumber(b=None):
     except ValueError as exc:
         print(f"⚠️ {exc}")
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to renumber first")
+        print("⚠️ Highlight the queue item(s) to renumber first")
         return
     rows = [pending_queue[i] for i in sorted(indices) if pending_queue[i].filename]
     skipped = len(indices) - len(rows)
@@ -3844,10 +4014,10 @@ def apply_renumber(b=None):
 
 
 def clear_renumber(b=None):
-    """Clear Renumber: drop the forced episode numbers for the selected rows."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """Clear Renumber: drop the forced episode numbers for the highlighted rows."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to clear first")
+        print("⚠️ Highlight the queue item(s) to clear first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3868,9 +4038,9 @@ def apply_part_override(b=None):
     if not text.isdigit() or int(text) < 1:
         print("⚠️ Enter the part number to start from (e.g. 1 → -pt1)")
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to set the part for first")
+        print("⚠️ Highlight the queue item(s) to set the part for first")
         return
     start = int(text)
     rows = [pending_queue[i] for i in sorted(indices) if pending_queue[i].filename]
@@ -3891,10 +4061,10 @@ def apply_part_override(b=None):
         print("⚠️ Selected item(s) have no filenames yet — resolve them first")
 
 def remove_part_override(b=None):
-    """No Part: strip any part suffix (detected or forced) from the selected rows."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """No Part: strip any part suffix (detected or forced) from the highlighted rows."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to strip the part suffix from first")
+        print("⚠️ Highlight the queue item(s) to strip the part suffix from first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3915,9 +4085,9 @@ def apply_name_override(b=None):
     if year and not re.fullmatch(r'(19|20)\d{2}', year):
         print("⚠️ Year should look like 2025 (leave it empty to omit)")
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to name first")
+        print("⚠️ Highlight the queue item(s) to name first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3932,10 +4102,10 @@ def apply_name_override(b=None):
     print(f"✅ Name forced for {len(indices)} item(s) → {label}")
 
 def clear_name_override(b=None):
-    """Clear Name: drop the forced name/year for the selected rows."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """Clear Name: drop the forced name/year for the highlighted rows."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to clear first")
+        print("⚠️ Highlight the queue item(s) to clear first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3953,9 +4123,9 @@ def apply_route_override(b=None):
     if not route:
         clear_route_override()
         return
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to route first")
+        print("⚠️ Highlight the queue item(s) to route first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3967,10 +4137,10 @@ def apply_route_override(b=None):
     print(f"✅ Routed {len(indices)} item(s) → {label}")
 
 def clear_route_override(b=None):
-    """Clear Route: drop the forced route for the selected rows."""
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    """Clear Route: drop the forced route for the highlighted rows."""
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        print("⚠️ Select the queue item(s) to clear first")
+        print("⚠️ Highlight the queue item(s) to clear first")
         return
     for i in indices:
         task = pending_queue[i]
@@ -3988,10 +4158,10 @@ def apply_queue_changes(b=None):
     Blank fields leave existing overrides untouched. Routing and clearing retain
     their explicit buttons, so default values never silently remove overrides.
     """
-    rows = [pending_queue[i] for i in sorted(_selected_queue_indices())
+    rows = [pending_queue[i] for i in sorted(_highlighted_queue_indices())
             if 0 <= i < len(pending_queue)]
     if not rows:
-        print('⚠️ Select the queue item(s) to edit first')
+        print('⚠️ Highlight the queue item(s) to edit first')
         return
     inputs = {
         'match': tmdb_override_input, 'name': queue_name_input,
@@ -4172,9 +4342,9 @@ def _tmdb_episode_order_get(path: str) -> dict:
 def _selected_episode_order_matches() -> list:
     if not tmdb_is_enabled():
         raise ValueError('Enable TMDB matching and set an API key in Settings first')
-    indices = [i for i in _selected_queue_indices() if 0 <= i < len(pending_queue)]
+    indices = [i for i in _highlighted_queue_indices() if 0 <= i < len(pending_queue)]
     if not indices:
-        raise ValueError('Select files for one TMDB-matched TV show first')
+        raise ValueError('Highlight files for one TMDB-matched TV show first')
     selected = [(pending_queue[i], get_tmdb_match(pending_queue[i].filename)) for i in indices]
     if any(not match or match.get('type') != 'tv' for _, match in selected):
         raise ValueError('Every selected file must have a TMDB TV match; use Match Selected first')
@@ -9492,16 +9662,36 @@ def _rapidseedbox_torrent_files(api, info_hash):
     return results
 
 
+def _rapidseedbox_browser_path(parts) -> Optional[str]:
+    """Return the account-relative path for a Swift Web File Browser URL, or None."""
+    if (parts.scheme != 'https'
+            or re.fullmatch(r'rapidseedbox[0-9]+-files\.swift-[0-9]+\.seedbox\.vip', parts.hostname or '') is None):
+        return None
+    query = parse_qs(parts.query)
+    if query.get('share'):
+        return None
+    if parts.path == '/files' or parts.path.startswith('/files/'):
+        return unquote(parts.path[len('/files'):] or '/')
+    for prefix in ('/view/', '/edit/'):
+        if parts.path.startswith(prefix) and len(parts.path) > len(prefix):
+            return unquote(parts.path[len(prefix) - 1:])
+    if parts.path == '/api/files/cat':
+        raw_paths = query.get('path')
+        if raw_paths and len(raw_paths) == 1 and raw_paths[0]:
+            raw = raw_paths[0]
+            return raw if raw.startswith('/') else '/' + raw
+    return None
+
+
 def _rapidseedbox_browser_link(parts) -> bool:
-    return (parts.scheme == 'https'
-            and re.fullmatch(r'rapidseedbox[0-9]+-files\.swift-[0-9]+\.seedbox\.vip', parts.hostname or '') is not None
-            and (parts.path == '/files' or parts.path.startswith('/files/')))
+    return _rapidseedbox_browser_path(parts) is not None
 
 
 def resolve_rapidseedbox(url: str) -> List[DownloadTask]:
     parts = urlparse(url)
     is_magnet = parts.scheme == 'magnet'
-    is_browser_link = _rapidseedbox_browser_link(parts)
+    browser_path = _rapidseedbox_browser_path(parts)
+    is_browser_link = browser_path is not None
     if is_browser_link:
         if parts.username is not None:
             raise _RapidSeedboxError('Paste the Swift File Browser URL without credentials in the address.')
@@ -9547,13 +9737,14 @@ def resolve_rapidseedbox(url: str) -> List[DownloadTask]:
                 torrent = _rapidseedbox_torrent_info(api, *hashes)
         return []
 
-    path = parts.path[len('/files'):] if is_browser_link else parts.path
-    start = _rapidseedbox_path(unquote(path or '/'), absolute=True)
+    raw_path = browser_path if is_browser_link else unquote(parts.path or '/')
+    start = _rapidseedbox_path(raw_path, absolute=True)
     account = _rapidseedbox_account_id(settings)
     tasks = []
     with _rapidseedbox_sftp(settings) as sftp:
         if is_browser_link:
-            # The browser exposes the account home as /files. SFTP may show it as / or /home/<user>.
+            # The browser exposes the account home under /files, /view, /edit, or /api/files/cat.
+            # SFTP may show it as / or /home/<user>.
             home = _rapidseedbox_path(sftp.normalize('.'), absolute=True)
             start = posixpath.join(home, start.lstrip('/')) if start != '/' else home
         pending = [(start, sftp.lstat(start))]

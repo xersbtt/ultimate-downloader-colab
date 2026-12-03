@@ -141,11 +141,55 @@ class RapidSeedboxTests(unittest.TestCase):
         subject['_rapidseedbox_sftp'] = Mock(return_value=nullcontext(server))
         task, = subject['resolve_rapidseedbox'](link)
         self.assertEqual(task.rapidseedbox_path, '/My Show/ep.mkv')
-        for unrelated in (f'https://{host}.example/files/a/', f'https://{host}/s/share'):
-            self.assertEqual(subject['_classify_url'](unrelated, False), 'direct')
-        with self.assertRaisesRegex(subject['_RapidSeedboxError'], 'invalid file path'):
-            subject['resolve_rapidseedbox'](f'https://{host}/files/%2e%2e/a/')
+        for unrelated in (
+            f'https://{host}.example/files/a/',
+            f'https://{host}/s/share',
+            f'https://{host}/view/',
+            f'https://{host}/edit/',
+            f'https://{host}/view/My%20Show/ep.mkv?share=abc',
+            f'https://{host}/api/files/cat',
+            f'https://{host}/api/files/cat?path=/My%20Show/ep.mkv&share=abc',
+        ):
+            self.assertEqual(subject['_classify_url'](unrelated, False), 'direct', unrelated)
+        for traversal in (
+            f'https://{host}/files/%2e%2e/a/',
+            f'https://{host}/view/%2e%2e/a.mkv',
+            f'https://{host}/edit/%2e%2e/a.srt',
+            f'https://{host}/api/files/cat?path=/../a.mkv',
+        ):
+            with self.assertRaisesRegex(subject['_RapidSeedboxError'], 'invalid file path'):
+                subject['resolve_rapidseedbox'](traversal)
+        with self.assertRaisesRegex(subject['_RapidSeedboxError'], 'without credentials'):
+            subject['resolve_rapidseedbox'](f'https://user:pass@{host}/view/My%20Show/ep.mkv')
         server.lstat.assert_called_once_with('/My Show/ep.mkv')
+
+    def test_browser_individual_file_links_resolve_and_deduplicate(self):
+        subject = self.subject
+        host = 'rapidseedbox104529-files.swift-012.seedbox.vip'
+        rel = 'Slim Till Dead (2005)/Slim Till Dead (2005).mkv'
+        expected = f'/home/user/{rel}'
+        view_url = f'https://{host}/view/Slim%20Till%20Dead%20(2005)/Slim%20Till%20Dead%20(2005).mkv'
+        edit_url = f'https://{host}/edit/Slim%20Till%20Dead%20(2005)/Slim%20Till%20Dead%20(2005).srt'
+        cat_url = f'https://{host}/api/files/cat?path=%2FSlim%20Till%20Dead%20(2005)%2FSlim%20Till%20Dead%20(2005).mkv'
+        folder_url = f'https://{host}/files/Slim%20Till%20Dead%20(2005)/'
+
+        for url in (view_url, edit_url, cat_url):
+            self.assertEqual(subject['_classify_url'](url, True), 'rapidseedbox', url)
+
+        server = Mock()
+        server.normalize.return_value = '/home/user'
+        server.lstat.side_effect = lambda path: attributes(
+            stat.S_IFDIR if path.endswith('(2005)') else stat.S_IFREG
+        )
+        server.listdir_attr.return_value = [attributes(name='Slim Till Dead (2005).mkv')]
+        subject['_rapidseedbox_sftp'] = Mock(return_value=nullcontext(server))
+
+        tasks, youtube, mega, debrid = subject['resolve_all_links'](
+            [view_url, cat_url, folder_url, edit_url], None, {}, 'rd-key', debrid_service='rd')
+        self.assertEqual([task.rapidseedbox_path for task in tasks],
+                         [expected, '/home/user/Slim Till Dead (2005)/Slim Till Dead (2005).srt'])
+        self.assertTrue(all(task.link_type == 'rapidseedbox' for task in tasks))
+        self.assertFalse(youtube or mega or debrid)
 
     def test_magnet_uses_qbit_only_when_selected_and_saves_no_tracker_or_credentials(self):
         subject = self.subject

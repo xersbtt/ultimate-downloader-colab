@@ -4,13 +4,13 @@
 
 Download videos and files in Google Colab, save them to Google Drive, and organise shows and movies for Plex. It supports Gofile, Pixeldrain, Mega, YouTube, TorBox, Real-Debrid, PikPak, RapidSeedbox Swift, Châu Thành donor links, and many other sources.
 
-**Current version on `main` is v7.3.** Import files from RapidSeedbox Swift and optionally send magnet links to its qBittorrent client. See the [v7.3 release notes](CHANGELOG.md#v73).
+**Current version on `main` is v7.4.** Resolve individual RapidSeedbox Swift file links and highlight queue rows independently of download checkboxes, including by mouse drag. See the [v7.4 release notes](CHANGELOG.md#v74).
 
-## What's new in v7.3
+## What's new in v7.4
 
-- **RapidSeedbox Swift imports** resolve files and folders from an SFTP path or the Swift Web File Browser, then transfer selected files to Google Drive.
-- **Optional qBittorrent routing** sends magnet links to Swift and can import torrents already in its queue by info hash.
-- **Resumable SFTP transfers** verify the server fingerprint, use up to two connections per file, and can recover from interrupted reads using a single connection.
+- **RapidSeedbox individual file links** resolve copied Swift Web File Browser `/view/…`, `/edit/…`, and `/api/files/cat?path=…` URLs alongside `/files/…` folder links.
+- **Independent queue highlighting and download checkboxes** let you highlight files for **Fix Match**, naming, routing, episode ordering, moving, or removal without changing which files are checked to download.
+- **Mouse drag-to-highlight** selects a contiguous range of rows by dragging across them (with `Ctrl/Cmd` + drag to add another range and auto-scroll near the edges of the queue box).
 
 ## Get started
 
@@ -28,7 +28,7 @@ import requests; exec(requests.get("https://raw.githubusercontent.com/xersbtt/ul
 
 The code runs in Colab; you do not need to install anything on your computer. Colab sessions can end unexpectedly, so use **Resume Previous Session** when you return.
 
-The launcher loads the current script from `main`. If you already use it, restart your Colab runtime, rerun the cell, and look for **Ultimate Downloader v7.3**. If you pasted the full script into Colab, replace it with the [current script](ultimate_downloader.py) first.
+The launcher loads the current script from `main`. If you already use it, restart your Colab runtime, rerun the cell, and look for **Ultimate Downloader v7.4**. If you pasted the full script into Colab, replace it with the [current script](ultimate_downloader.py) first.
 
 To stay on a fixed release, replace `main` in the launcher URL with a [published release tag](https://github.com/xersbtt/ultimate-downloader-colab/releases).
 
@@ -53,7 +53,7 @@ Choose **Real-Debrid**, **TorBox**, or **None** with the **Debrid** selector. Yo
 
 1. Open **Settings → RapidSeedbox Swift**. Enter the SFTP hostname or IP, username and password from your RapidSeedbox Client Area, or add the corresponding Colab Secrets. Swift's SFTP port defaults to `63526`. Append `:port` to the hostname if your Client Area lists a different port. [RapidSeedbox SFTP guide](https://help.rapidseedbox.com/en/articles/5767029-how-to-transfer-files-from-your-seedbox-to-your-local-device-with-filezilla)
 2. Click **Test connection** with the fingerprint field blank to show the server's `SHA256:…` code on its own line. Compare it with the fingerprint from a trusted SFTP connection. Paste the full line into **SFTP fingerprint** and test again. The app checks that fingerprint on future connections. A successful test shows your SFTP home folder.
-3. In the Swift Web File Browser, open a folder and copy its `https://rapidseedbox…-files.swift-….seedbox.vip/files/…` address from your browser into **Links**. Ultimate Downloader looks up that path in your configured SFTP account. You can also paste an absolute SFTP path as `rapidseedbox:///Downloads/Show%20Name/` or `rapidseedbox:///Downloads/Show%20Name/Episode%201.mkv`. **Resolve Links** lists regular files in a folder and its subfolders. Select the finished files you want, then click **Start Download** to transfer them through Colab to Drive. [RapidSeedbox Web File Browser guide](https://help.rapidseedbox.com/en/articles/15220939-how-to-use-the-web-file-browser-on-lean-seedbox-filestash)
+3. In the Swift Web File Browser, open a folder or individual file and copy its `https://rapidseedbox…-files.swift-….seedbox.vip/files/…` or `/view/…` address from your browser into **Links** (`/edit/…` and `/api/files/cat?path=…` links also work). Ultimate Downloader looks up that path in your configured SFTP account. You can also paste an absolute SFTP path as `rapidseedbox:///Downloads/Show%20Name/` or `rapidseedbox:///Downloads/Show%20Name/Episode%201.mkv`. **Resolve Links** lists regular files in a folder and its subfolders. Check the finished files you want, then click **Start Download** to transfer them through Colab to Drive. [RapidSeedbox Web File Browser guide](https://help.rapidseedbox.com/en/articles/15220939-how-to-use-the-web-file-browser-on-lean-seedbox-filestash)
 4. To send magnets, open qBittorrent in the RapidSeedbox Client Area and copy its HTTPS Web UI URL into the Swift settings. Enter its username and password if they differ from SFTP. Alternatively, use `RAPIDSEEDBOX_QBIT_URL`, `RAPIDSEEDBOX_QBIT_USERNAME` and `RAPIDSEEDBOX_QBIT_PASSWORD` in Colab Secrets. Test the connection and enable **Use RapidSeedbox for magnet links**. Resolving a magnet starts the torrent on Swift and shows its file list when metadata arrives. Queue selection controls which files go to Drive. [RapidSeedbox torrent client guide](https://help.rapidseedbox.com/en/articles/5755788-how-to-switch-your-torrent-clients-on-the-lean-seedbox)
 
 Use `rapidseedbox://torrent/HASH` to import a torrent already in qBittorrent, including a `.torrent` file added in its Web UI. Copy the info hash from qBittorrent's **General** panel. If the panel shows both v1 and v2 hashes, use the magnet link or try the v2 hash first. If a torrent is still downloading when the worker's 30-minute wait ends, use **Retry Failed** after it finishes. Files stay on Swift for seeding. Resume and Retry reuse the local partial within the same Colab runtime, and the saved queue keeps the remote file reference if the runtime restarts. Swift credentials are read from Colab Secrets or the current settings fields and are excluded from Drive settings and saved queues.
@@ -92,7 +92,7 @@ Up to three donor files at once use five connections each (15 total), within the
 
 ## Use the queue
 
-**Resolve Links** shows the files before downloading. You can remove unwanted files, change their order, and see where each one will be saved. Click a row to select it, Shift-click to select a range, or use the checkbox at the top to select or clear all. Drag a column edge to resize the queue table.
+**Resolve Links** shows the files before downloading. Checkboxes choose which files download (`Shift`-click checks a range, `Space` toggles the focused row, and the header checkbox or **Select All** / **None** updates all checkboxes). Click or drag across rows outside the checkboxes to highlight files for editing, moving, or removal (`Shift`-click for a range, `Ctrl/Cmd`-click or drag to add, `Ctrl/Cmd+A` to highlight all, `Esc` to clear) without changing what is checked for download. Drag a column edge to resize the queue table.
 
 After resolving, the Links field is ready for more URLs and the button becomes **Add Links**. This also works during a reviewed download, **Resume Previous Session**, or **Retry Failed**: add links, review the new files, and click **Add to Download**. Downloads already in progress continue. Resumed runs retain completed files, partial downloads, and saved account file IDs. TorBox files in folders such as Extras or Trailers appear in the queue but start unselected; select them if you want them.
 
@@ -108,7 +108,7 @@ Transfers through aria2 automatically wait 15, 30, and 60 seconds after temporar
 
 ### Fix a name or destination
 
-The queue previews each file's destination. If a name or episode number looks wrong, select the affected rows and use **Fix Match**, **Force Name / Year**, **Force Season**, **Renumber**, or **Route as**. Fill several fields and click **Apply Changes** to apply them together. Your choices are saved for Resume.
+The queue previews each file's destination. If a name or episode number looks wrong, highlight the affected rows and use **Fix Match**, **Force Name / Year**, **Force Season**, **Renumber**, or **Route as**. Fill several fields and click **Apply Changes** to apply them together. Your choices are saved for Resume, and highlighting never changes which files are checked to download.
 
 YouTube queue edits apply to duplicate checks and the final video and subtitle destinations, including videos added during a running batch. Resume and Retry retain your saved edits.
 
