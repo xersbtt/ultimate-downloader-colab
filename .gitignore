@@ -83,6 +83,7 @@ test_*.py
 !test_okru.py
 !test_startup.py
 !test_rapidseedbox.py
+!test_seedhost.py
 test_*.txt
 debug_*.py
 

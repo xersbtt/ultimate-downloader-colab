@@ -2,6 +2,24 @@
 
 All notable changes to Ultimate Downloader are documented here.
 
+## v7.5
+
+### Seedhost.eu
+
+- **HTTPS `/downloads/` file and recursive folder downloads.** Paste any `https://<server>.seedhost.eu/<user>/downloads/…` file or folder URL into **Links**. Recursive Apache and nginx HTML directory listing resolution lists nested files with contextual episode names, deselects `Extras` folders by default, deduplicates overlapping folder/file links, and transfers directly via `aria2c` (8 connections per file) using HTTP Basic Auth.
+- **Settings, Colab Secrets, and security.** Configure `SEEDHOST_USERNAME`, `SEEDHOST_PASSWORD`, and optional `SEEDHOST_URL` (for **Test connection**) in Settings or Colab Secrets. Credentials stay in runtime memory only, cross-host or HTTP-downgrade redirects are refused, `HTTP 401/403` fails immediately with an actionable message, and `Basic` auth headers are redacted from diagnostics.
+
+### RapidSeedbox Swift
+
+- **HTTPS (`aria2c`) transfer mode.** Added a **Transfer mode** selector (`HTTPS (aria2c)` / `SFTP`, default `HTTPS (aria2c)`) under **Settings → RapidSeedbox Swift**. Web File Browser `/files/…`, `/view/…`, `/edit/…`, and `/api/files/cat?path=…` URLs resolve recursively via Filestash's `/api/files/ls` JSON API and download directly over HTTPS using `aria2c` (8 connections per file) with HTTP Basic Auth and automatic Filestash `auth` session cookies — no SFTP host or fingerprint needed. `rapidseedbox://` SFTP paths, qBittorrent torrents, and SFTP transfer mode remain supported.
+
+### Verification
+
+- Local regression checks cover Seedhost.eu URL classification and validation, Apache/nginx recursive directory parsing, redirect safety, `aria2c` HTTP Basic Auth and 401 fast-fail, RapidSeedbox Swift Filestash HTTPS folder/file resolution and `aria2c` cookie/Basic Auth transfers, `Basic`/`auth=` redaction, and the full release test suite.
+- See [the release checklist](RELEASING.md) for the test command and live Colab smoke test.
+
+---
+
 ## v7.4
 
 ### RapidSeedbox Swift

@@ -23,7 +23,7 @@ from threading import Event, Lock
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest.mock import Mock
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 from uuid import uuid4
 
 import requests
@@ -38,10 +38,11 @@ def load_subject(tmp_path):
     source = Path(__file__).with_name('ultimate_downloader.py')
     tree = ast.parse(source.read_text(encoding='utf-8'))
     names = {'DownloadTask', '_RapidSeedboxError', '_RapidSeedboxReadError', '_queue_task_key', '_classify_url',
-             '_url_host', 'url_matches_host', 'resolve_rapidseedbox', 'resolve_all_links',
-             '_download_rapidseedbox', 'download_worker', 'task_from_dict', '_strip_size_suffix',
-             '_redact_transfer_error'}
-    constants = {'_TASK_FIELDS', '_rapidseedbox_install_lock', 'DEBRID_SUPPORTED_HOSTS', 'STREAMING_HOSTS'}
+             '_url_host', 'url_matches_host', 'resolve_rapidseedbox', '_resolve_rapidseedbox_https',
+             'resolve_all_links', '_download_rapidseedbox', 'download_worker', 'download_with_aria2',
+             'task_from_dict', '_strip_size_suffix', '_redact_transfer_error'}
+    constants = {'_TASK_FIELDS', '_rapidseedbox_install_lock', 'DEBRID_SUPPORTED_HOSTS',
+                 'STREAMING_HOSTS', 'RATE_LIMITED_HOSTS'}
     nodes = [node for node in tree.body if
              isinstance(node, (ast.ClassDef, ast.FunctionDef)) and
              (node.name in names or node.name.startswith('_rapidseedbox')) or
@@ -62,7 +63,12 @@ def load_subject(tmp_path):
         _mark_disk_gave_up=Mock(), DISK_START_GB=5, DISK_FLOOR_GB=2,
         progress_lock=Lock(), download_stats={}, print_lock=Lock(), print=Mock(),
         _tb_url_refresher=Mock(return_value=None), check_duplicate_in_drive=Mock(return_value=False),
-        handle_file_processing=Mock(), DUPLICATE_SKIP=object())
+        handle_file_processing=Mock(), DUPLICATE_SKIP=object(),
+        sanitize_filename=lambda name: name.strip(), _register_proc=Mock(), _unregister_proc=Mock(),
+        _speed_to_mbs=lambda val, unit: float(val), DISK_CHECK_SECS=5,
+        MAX_THROTTLE_WAITS=2, THROTTLE_BACKOFF_SECS=1, THROTTLE_MAX_BACKOFF_SECS=2,
+        MAX_SERVER_WAITS=2, SERVER_BACKOFF_SECS=1, SERVER_MAX_BACKOFF_SECS=2,
+        progress_bar=SimpleNamespace(value=0, bar_style='', description=''))
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), namespace)
     return namespace
 
@@ -374,3 +380,113 @@ class RapidSeedboxTests(unittest.TestCase):
         assert task.status == 'failed' and 'changed' in task.error
         server.open.assert_not_called()
         subject['handle_file_processing'].assert_not_called()
+
+    def test_https_mode_resolves_folders_and_single_files_without_sftp_fingerprint(self):
+        subject = self.subject
+        subject['rapidseedbox_transport'] = SimpleNamespace(value='https')
+        subject['rapidseedbox_fields']['HOST'].value = ''
+        subject['rapidseedbox_fields']['HOST_KEY'].value = ''
+        host = 'rapidseedbox104529-files.swift-012.seedbox.vip'
+        folder_url = f'https://{host}/files/My%20Show/'
+        view_url = f'https://{host}/view/My%20Show/Ep%2001.mkv'
+
+        class FakeResp:
+            def __init__(self, status_code=200, headers=None, payload=None):
+                self.status_code = status_code
+                self.headers = headers or {}
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self):
+                self.cookies = {}
+                self.calls = []
+
+            def request(self, method, url, **kwargs):
+                self.calls.append((method, url, kwargs))
+                if url.endswith('/api/session'):
+                    self.cookies['auth'] = 'signed-cookie-token'
+                    return FakeResp(200, payload={'status': 'ok'})
+                if url.endswith('/api/files/ls') and kwargs.get('params', {}).get('path') == '/My Show':
+                    return FakeResp(200, payload={
+                        'status': 'ok',
+                        'results': [
+                            {'name': 'Ep 01.mkv', 'type': 'file', 'size': 200 * 1024 ** 2},
+                            {'name': 'Extras', 'type': 'directory'},
+                        ],
+                    })
+                if url.endswith('/api/files/ls') and kwargs.get('params', {}).get('path') == '/My Show/Extras':
+                    return FakeResp(200, payload={
+                        'status': 'ok',
+                        'results': [{'name': 'Trailer.mkv', 'type': 'file', 'size': 10 * 1024 ** 2}],
+                    })
+                if method == 'HEAD' and '/api/files/cat' in url:
+                    return FakeResp(200, headers={'Content-Length': str(200 * 1024 ** 2)})
+                return FakeResp(404)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        subject['requests'] = SimpleNamespace(Session=FakeSession, RequestException=requests.RequestException)
+        # Pasting both folder and single file URL deduplicates cleanly and bypasses debrid
+        tasks, youtube, mega, debrid = subject['resolve_all_links'](
+            [folder_url, view_url], None, {}, 'rd-key', debrid_service='rd')
+        self.assertFalse(youtube or mega or debrid)
+        self.assertEqual([t.link_type for t in tasks], ['rapidseedbox_https', 'rapidseedbox_https'])
+        self.assertEqual([t.rapidseedbox_path for t in tasks], ['/My Show/Ep 01.mkv', '/My Show/Extras/Trailer.mkv'])
+        self.assertEqual([t.selected_by_default for t in tasks], [True, False])
+        self.assertEqual(tasks[0].filename, 'Ep 01.mkv (200.0 MB)')
+        self.assertEqual(tasks[0].url, f'https://{host}/api/files/cat?path=/My%20Show/Ep%2001.mkv')
+        saved = json.dumps(asdict(tasks[0]))
+        self.assertNotIn('private-test-password', saved)
+        self.assertNotIn('signed-cookie-token', saved)
+
+    def test_https_worker_passes_basic_auth_and_cookie_to_aria2_and_redacts_auth_cookie(self):
+        subject = self.subject
+        host = 'rapidseedbox104529-files.swift-012.seedbox.vip'
+        task = subject['DownloadTask'](
+            url=f'https://{host}/api/files/cat?path=/My%20Show/Ep%2001.mkv',
+            original_url=f'https://{host}/api/files/cat?path=/My%20Show/Ep%2001.mkv',
+            filename='Ep 01.mkv (200.0 MB)',
+            source='rapidseedbox',
+            link_type='rapidseedbox_https',
+            rapidseedbox_path='/My Show/Ep 01.mkv',
+            rapidseedbox_size=200 * 1024 ** 2,
+        )
+        subject['_rapidseedbox_https_cookie'] = Mock(return_value='auth=secret-cookie-value')
+        downloaded = self.tmp_path / 'Ep 01.mkv'
+        downloaded.write_bytes(b'mkv-bytes')
+        launched = []
+
+        def fake_popen(cmd, **kwargs):
+            launched.append(cmd)
+            return SimpleNamespace(stdout=[f'Download complete: {downloaded}\n'],
+                                   returncode=0, wait=lambda: 0, terminate=Mock())
+
+        subject['subprocess'] = SimpleNamespace(Popen=fake_popen, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT)
+        result = subject['download_worker'](task, '')
+        self.assertEqual(result.status, 'done')
+        cmd = launched[0]
+        self.assertEqual(cmd[cmd.index('--http-user') + 1], 'user')
+        self.assertEqual(cmd[cmd.index('--http-passwd') + 1], 'private-test-password')
+        self.assertIn('Cookie: auth=secret-cookie-value', cmd)
+        self.assertEqual(cmd[cmd.index('-x') + 1], '8')
+        self.assertEqual(cmd[cmd.index('-o') + 1], 'Ep 01.mkv')
+        subject['handle_file_processing'].assert_called_once_with(str(downloaded), source='rapidseedbox')
+        redacted = subject['_redact_transfer_error']('Cookie: auth=secret-cookie-value Basic dXNlcjpwYXNz')
+        self.assertNotIn('secret-cookie-value', redacted)
+        self.assertNotIn('dXNlcjpwYXNz', redacted)

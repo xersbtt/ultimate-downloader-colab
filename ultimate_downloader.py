@@ -28,7 +28,7 @@ import ipywidgets as widgets
 from IPython.display import display, clear_output, HTML, JSON
 from urllib.parse import urlparse, urljoin, unquote, parse_qs, quote
 
-APP_VERSION = "7.4"
+APP_VERSION = "7.5"
 
 try:
     from google.colab import drive
@@ -490,10 +490,25 @@ rapidseedbox_fields = {
     )
 }
 rapidseedbox_magnets = widgets.Checkbox(description='Use RapidSeedbox for magnet links', indent=False)
+rapidseedbox_transport = widgets.Dropdown(
+    options=[('HTTPS (aria2c)', 'https'), ('SFTP', 'sftp')],
+    value='https', description='Transfer mode:',
+    style={'description_width': '130px'}, layout=widgets.Layout(width='270px'))
 rapidseedbox_connections = widgets.Dropdown(options=[1, 2], value=2, description='SFTP connections per file:',
                                              style={'description_width': '165px'}, layout=widgets.Layout(width='250px'))
 btn_rapidseedbox_test = widgets.Button(description='Test connection')
 rapidseedbox_status = widgets.HTML()
+seedhost_fields = {
+    key: widget(description=label, placeholder=placeholder, style={'description_width': '130px'},
+                layout=widgets.Layout(width='385px'))
+    for key, widget, label, placeholder in (
+        ('USERNAME', widgets.Text, 'HTTP username:', 'From Seedhost Client Area (HTTP details)'),
+        ('PASSWORD', widgets.Password, 'HTTP password:', 'From Seedhost Client Area (HTTP details)'),
+        ('URL', widgets.Text, 'Downloads URL:', 'Optional: https://server.seedhost.eu/user/downloads/'),
+    )
+}
+btn_seedhost_test = widgets.Button(description='Test connection')
+seedhost_status = widgets.HTML()
 debrid_service_toggle = widgets.Dropdown(
     options=['None', 'Real-Debrid', 'TorBox'],
     value='None',
@@ -898,8 +913,12 @@ settings_ui = widgets.VBox([
     widgets.HTML('<small>Paste a Swift File Browser URL or an SFTP path such as <code>rapidseedbox:///Downloads/</code> in Links.</small>'),
     widgets.HBox([rapidseedbox_fields['QBIT_URL'], rapidseedbox_magnets], layout=widgets.Layout(flex_flow='row wrap')),
     widgets.HBox([rapidseedbox_fields[key] for key in ('QBIT_USERNAME', 'QBIT_PASSWORD')], layout=widgets.Layout(flex_flow='row wrap')),
-    rapidseedbox_connections,
+    widgets.HBox([rapidseedbox_transport, rapidseedbox_connections], layout=widgets.Layout(flex_flow='row wrap')),
     widgets.HBox([btn_rapidseedbox_test, rapidseedbox_status], layout=widgets.Layout(flex_flow='row wrap')),
+    widgets.HTML("<div style='margin-top:10px'><small><b>Seedhost.eu:</b></small></div>"),
+    widgets.HBox([seedhost_fields[key] for key in ('USERNAME', 'PASSWORD')], layout=widgets.Layout(flex_flow='row wrap')),
+    widgets.HBox([seedhost_fields['URL'], btn_seedhost_test, seedhost_status], layout=widgets.Layout(flex_flow='row wrap')),
+    widgets.HTML('<small>Paste any Seedhost HTTPS <code>/downloads/</code> file or folder URL in Links. Optional Downloads URL above is only used for Test connection.</small>'),
     widgets.HTML("<div style='margin-top:10px'><small><b>📁 Download Directories (relative to Google Drive):</b></small></div>"),
     dir_config_row,
     dir_status,
@@ -1018,6 +1037,7 @@ def save_dir_settings():
             # don't belong on Drive. Use Colab Secrets (FSHARE_PASSWORD) instead.
             'fshare_email': token_fshare_email.value.strip(),
             'debrid_service': debrid_service_toggle.value,
+            'rapidseedbox_transport': rapidseedbox_transport.value,
             'auto_extract_subs': auto_extract_subs_checkbox.value,
             'extract_langs': list(extract_sub_langs.value),
             'extract_any_track': extract_any_track_checkbox.value,
@@ -1083,6 +1103,9 @@ def load_dir_settings():
                 extract_dir_input.value = settings['extract_dir']
             if settings.get('debrid_service') and not keep(debrid_service_toggle):
                 debrid_service_toggle.value = settings['debrid_service']
+            if (settings.get('rapidseedbox_transport') in ('https', 'sftp')
+                    and not keep(rapidseedbox_transport)):
+                rapidseedbox_transport.value = settings['rapidseedbox_transport']
             if 'auto_retry' in settings and not keep(auto_retry_input):
                 auto_retry_input.value = str(settings['auto_retry'])
             if 'async_moves' in settings and not keep(async_moves_checkbox):
@@ -1145,6 +1168,7 @@ quick_dl_subtitle_langs.observe(on_dir_change, names='value')
 token_fshare_email.observe(on_dir_change, names='value')
 token_fshare_password.observe(on_dir_change, names='value')
 debrid_service_toggle.observe(on_dir_change, names='value')
+rapidseedbox_transport.observe(on_dir_change, names='value')
 auto_retry_input.observe(on_dir_change, names='value')
 async_moves_checkbox.observe(on_dir_change, names='value')
 drive_api_checkbox.observe(on_dir_change, names='value')
@@ -2491,7 +2515,8 @@ def update_queue_display(preserve_selection: bool = True):
             overrides.append(task.route_override.replace('_', ' '))
         size = re.search(r'\(([^()]*[KMG]i?B)\)\s*$', task.filename or '')
         source = {'tb_magnet_file': 'TorBox', 'tb': 'TorBox', 'tb_host': 'TorBox',
-                  'magnet_file': 'Real-Debrid', 'rd': 'Real-Debrid', 'rapidseedbox': 'RapidSeedbox'}.get(
+                  'magnet_file': 'Real-Debrid', 'rd': 'Real-Debrid', 'rapidseedbox': 'RapidSeedbox',
+                  'rapidseedbox_https': 'RapidSeedbox', 'seedhost': 'Seedhost'}.get(
                       task.link_type, task.link_type.replace('_', ' ').title())
         destination = dest
         if not destination and m:
@@ -2687,6 +2712,10 @@ def _queue_task_key(task: DownloadTask) -> tuple:
         return 'pikpak', task.pikpak_share_id or '', task.pikpak_file_id
     if task.link_type == 'rapidseedbox':
         return 'rapidseedbox', task.rapidseedbox_account, task.rapidseedbox_torrent, task.rapidseedbox_path
+    if task.link_type == 'rapidseedbox_https':
+        return 'rapidseedbox_https', task.url
+    if task.link_type == 'seedhost':
+        return 'seedhost', task.url
     if task.link_type in ('magnet_file', 'tb_magnet_file'):
         return task.link_type, task.original_url or task.url
     if task.link_type == 'youtube':
@@ -2990,8 +3019,10 @@ def _launch_live_batch(tasks: List[DownloadTask], mode: str, *, resume: bool = F
     # launch a background batch, and a reviewed queue can enable the API after
     # resolving links, so authenticate before starting either kind of worker.
     load_dir_settings()
-    if resume and any(task.link_type == 'rapidseedbox' and task.status not in ('done', 'skipped') for task in tasks):
+    if resume and any(task.link_type in ('rapidseedbox', 'rapidseedbox_https') and task.status not in ('done', 'skipped') for task in tasks):
         _rapidseedbox_refresh_secrets()
+    if resume and any(task.link_type == 'seedhost' and task.status not in ('done', 'skipped') for task in tasks):
+        _seedhost_refresh_secrets()
     if drive_api_checkbox.value:
         _init_drive_api()
     _restore_standard_status_widgets()
@@ -5396,14 +5427,16 @@ MAX_SERVER_WAITS = 3  # Shared by transient HTTP failures and PikPak EOFs, bound
 def _redact_transfer_error(value: str) -> str:
     """Keep download diagnostics without signed URLs or authorization headers."""
     value = re.sub(r'(?i)https?://\S+', '[URL]', value)
-    value = re.sub(r'(?i)(bearer\s+|accountToken=)\S+', r'\1[hidden]', value)
+    value = re.sub(r'(?i)(bearer\s+|basic\s+|accountToken=|auth=)\S+', r'\1[hidden]', value)
     value = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', value)
     return ' '.join(value.split())[:240]
 
 
 def download_with_aria2(url: str, filename: str, dest_folder: str, cookie: Optional[str] = None,
                         task_id: Optional[str] = None, update_bar: bool = True,
-                        url_refresh: Optional[Callable[[], str]] = None, source: str = '') -> Optional[str]:
+                        url_refresh: Optional[Callable[[], str]] = None, source: str = '',
+                        http_auth: Optional[tuple] = None,
+                        extra_headers: Optional[dict] = None) -> Optional[str]:
     """Thread-safe aria2 download with progress tracking.
 
     update_bar=False leaves the shared progress bar to the batch monitor thread
@@ -5460,8 +5493,11 @@ def download_with_aria2(url: str, filename: str, dest_folder: str, cookie: Optio
     rate_limited = url_matches_host(url, RATE_LIMITED_HOSTS)
     pikpak_transfer = source == 'pikpak' or url_matches_host(url, ('mypikpak.com',))
     chauthanh_transfer = source == 'chauthanh'
+    seedhost_transfer = source == 'seedhost'
+    rapidseedbox_https_transfer = source == 'rapidseedbox_https'
     connections = ('5' if chauthanh_transfer else '2' if rate_limited else
-                   '4' if pikpak_transfer else '16')
+                   '4' if pikpak_transfer else
+                   '8' if seedhost_transfer or rapidseedbox_https_transfer else '16')
     conn_args = ['-x', connections, '-s', connections]
     retry_wait = '30' if rate_limited else '5' if pikpak_transfer else '2'
     cmd = ['aria2c', url, '-d', dest_folder, '-o', filename, *conn_args, '-k', '20M',
@@ -5469,6 +5505,10 @@ def download_with_aria2(url: str, filename: str, dest_folder: str, cookie: Optio
            '--connect-timeout=30', '--timeout=60', '--max-tries=3', f'--retry-wait={retry_wait}',
            '--summary-interval=1', '--show-console-readout=true']
     if cookie: cmd.extend(['--header', f'Cookie: accountToken={cookie}'])
+    if http_auth: cmd.extend(['--http-user', http_auth[0], '--http-passwd', http_auth[1]])
+    if extra_headers:
+        for hdr_name, hdr_val in extra_headers.items():
+            cmd.extend(['--header', f'{hdr_name}: {hdr_val}'])
 
     proc_key = task_id or str(uuid4())
     attempt = 0
@@ -5606,6 +5646,15 @@ def download_with_aria2(url: str, filename: str, dest_folder: str, cookie: Optio
                 else:
                     print(f"      ⚠️ File not found at expected path{detail}")
                     print(f"         Expected: {final_path}")
+
+            if seedhost_transfer and status in (401, 403):
+                last_failure = (f'HTTP {status}: Seedhost HTTP authentication failed. '
+                                'Check your HTTP username and password in Settings, then Retry Failed.')
+                break
+            if rapidseedbox_https_transfer and status in (401, 403):
+                last_failure = (f'HTTP {status}: RapidSeedbox HTTPS authentication failed. '
+                                'Check your username and password in Settings, then Retry Failed.')
+                break
 
             # A 429 keeps its existing throttle budget. Server failures and
             # PikPak EOFs share a bounded cooldown, even if partial bytes advance.
@@ -9687,6 +9736,174 @@ def _rapidseedbox_browser_link(parts) -> bool:
     return _rapidseedbox_browser_path(parts) is not None
 
 
+def _rapidseedbox_https_auth() -> Tuple[str, str]:
+    username = _rapidseedbox_value('USERNAME').strip()
+    password = _rapidseedbox_value('PASSWORD')
+    if not (username and password):
+        raise _RapidSeedboxError('Enter the RapidSeedbox username and password in Settings or Colab Secrets.')
+    return username, password
+
+
+def _rapidseedbox_https_request(session: requests.Session, method: str, url: str, host: str,
+                                auth: Tuple[str, str], *, params=None, headers=None, stream: bool = False):
+    """Issue a Swift Filestash HTTPS request, only following safe same-host HTTPS redirects."""
+    current_url = url
+    current_params = params
+    for _ in range(6):
+        try:
+            response = session.request(method, current_url, auth=auth, params=current_params,
+                                       headers=headers, timeout=(10, 30), allow_redirects=False, stream=stream)
+        except requests.RequestException:
+            raise _RapidSeedboxError('Could not connect to RapidSeedbox File Browser. Check the URL and service status.') from None
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get('Location', '')
+            response.close()
+            if not location:
+                raise _RapidSeedboxError(f'RapidSeedbox File Browser returned an empty redirect (HTTP {response.status_code}).')
+            next_url = urljoin(current_url, location)
+            next_parts = urlparse(next_url)
+            if next_parts.scheme != 'https' or (next_parts.hostname or '').lower() != host:
+                raise _RapidSeedboxError('RapidSeedbox File Browser redirected outside the seedbox host.')
+            current_url = next_url
+            current_params = None
+            continue
+        if response.status_code == 401:
+            response.close()
+            raise _RapidSeedboxError('RapidSeedbox HTTPS login failed (HTTP 401). Check your username and password in Settings.')
+        if response.status_code == 403:
+            response.close()
+            raise _RapidSeedboxError('RapidSeedbox denied access (HTTP 403). Check the URL and account permissions.')
+        if response.status_code == 404:
+            response.close()
+            raise _RapidSeedboxError('File or folder not found in RapidSeedbox File Browser (HTTP 404).')
+        if not 200 <= response.status_code < 300:
+            code = response.status_code
+            response.close()
+            raise _RapidSeedboxError(f'RapidSeedbox File Browser returned HTTP {code}.')
+        return response
+    raise _RapidSeedboxError('RapidSeedbox File Browser returned too many redirects.')
+
+
+def _rapidseedbox_https_bootstrap(session: requests.Session, origin: str, host: str, auth: Tuple[str, str]) -> str:
+    """Obtain Filestash's session cookie (auth=...) using HTTP Basic Auth."""
+    for probe_path in ('/api/session', '/files/'):
+        resp = _rapidseedbox_https_request(session, 'GET', origin + probe_path, host, auth)
+        resp.close()
+        if session.cookies.get('auth'):
+            break
+    return '; '.join(f'{k}={v}' for k, v in session.cookies.items())
+
+
+def _rapidseedbox_https_cookie(origin: str, auth: Tuple[str, str]) -> str:
+    host = (urlparse(origin).hostname or '').lower()
+    with requests.Session() as session:
+        return _rapidseedbox_https_bootstrap(session, origin, host, auth)
+
+
+def _rapidseedbox_https_task(origin: str, path: str, size: Optional[int] = None) -> DownloadTask:
+    safe_path = _rapidseedbox_path(path, absolute=True)
+    filename = _tb_contextual_filename(safe_path)
+    if not filename or filename in ('.', '..'):
+        raise _RapidSeedboxError('Swift returned an unusable filename.')
+    file_url = f"{origin}/api/files/cat?path={quote(safe_path, safe='/')}"
+    if isinstance(size, int) and size >= 0:
+        display_name = f'{filename} ({size / (1024 ** 2):.1f} MB)'
+    else:
+        display_name = filename
+    return DownloadTask(url=file_url, original_url=file_url, filename=display_name,
+                        source='rapidseedbox', link_type='rapidseedbox_https',
+                        rapidseedbox_path=safe_path, rapidseedbox_size=size if isinstance(size, int) and size >= 0 else 0,
+                        selected_by_default=not _tb_file_in_extras_folder(safe_path))
+
+
+def _rapidseedbox_https_file_size(session: requests.Session, origin: str, host: str,
+                                  auth: Tuple[str, str], path: str) -> Optional[int]:
+    cat_url = f"{origin}/api/files/cat?path={quote(path, safe='/')}"
+    try:
+        resp = _rapidseedbox_https_request(session, 'HEAD', cat_url, host, auth)
+    except _RapidSeedboxError as exc:
+        if 'HTTP 405' not in str(exc):
+            raise
+        resp = _rapidseedbox_https_request(session, 'GET', cat_url, host, auth,
+                                           headers={'Range': 'bytes=0-0'}, stream=True)
+    with resp:
+        content_range = resp.headers.get('Content-Range', '')
+        range_match = re.search(r'/(\d+)$', content_range.strip())
+        if range_match:
+            return int(range_match.group(1))
+        length = resp.headers.get('Content-Length', '').strip()
+        return int(length) if length.isdigit() else None
+
+
+def _resolve_rapidseedbox_https(parts, browser_path: str) -> List[DownloadTask]:
+    host = (parts.hostname or '').lower()
+    origin = f'https://{host}'
+    start = _rapidseedbox_path(browser_path, absolute=True)
+    auth = _rapidseedbox_https_auth()
+    is_file_hint = parts.path.startswith(('/view/', '/edit/')) or parts.path == '/api/files/cat'
+    with requests.Session() as session:
+        _rapidseedbox_https_bootstrap(session, origin, host, auth)
+        if is_file_hint:
+            size = _rapidseedbox_https_file_size(session, origin, host, auth, start)
+            return [_rapidseedbox_https_task(origin, start, size)]
+
+        tasks: List[DownloadTask] = []
+        visited = set()
+        pending = [start]
+        while pending and not cancel_requested():
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            try:
+                resp = _rapidseedbox_https_request(session, 'GET', f'{origin}/api/files/ls',
+                                                   host, auth, params={'path': current})
+            except _RapidSeedboxError:
+                if current == start and not tasks:
+                    size = _rapidseedbox_https_file_size(session, origin, host, auth, start)
+                    return [_rapidseedbox_https_task(origin, start, size)]
+                raise
+            with resp:
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    raise _RapidSeedboxError('RapidSeedbox File Browser returned an invalid folder listing.') from None
+            if isinstance(payload, dict) and payload.get('status') == 'error':
+                if current == start and not tasks:
+                    size = _rapidseedbox_https_file_size(session, origin, host, auth, start)
+                    return [_rapidseedbox_https_task(origin, start, size)]
+                raise _RapidSeedboxError(f"RapidSeedbox File Browser error: {payload.get('message') or 'cannot list folder'}")
+            entries = payload.get('results', []) if isinstance(payload, dict) else payload
+            if not isinstance(entries, list):
+                raise _RapidSeedboxError('RapidSeedbox File Browser returned an invalid folder listing.')
+            subdirs = []
+            files = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get('name', '')
+                if not name or name in ('.', '..') or '/' in name or '\\' in name:
+                    continue
+                entry_type = (entry.get('type') or '').lower()
+                child_path = posixpath.join(current, name)
+                if entry_type in ('directory', 'dir'):
+                    subdirs.append(child_path)
+                elif entry_type == 'file':
+                    raw_size = entry.get('size')
+                    size = int(raw_size) if isinstance(raw_size, int) and raw_size >= 0 else None
+                    files.append((child_path, size))
+            files.sort(key=lambda item: item[0].casefold())
+            for file_path, size in files:
+                tasks.append(_rapidseedbox_https_task(origin, file_path, size))
+            subdirs.sort(key=lambda p: p.casefold(), reverse=True)
+            for subdir in subdirs:
+                if subdir not in visited:
+                    pending.append(subdir)
+        if not tasks and not cancel_requested():
+            raise _RapidSeedboxError('No files were found at the RapidSeedbox File Browser path.')
+        return tasks
+
+
 def resolve_rapidseedbox(url: str) -> List[DownloadTask]:
     parts = urlparse(url)
     is_magnet = parts.scheme == 'magnet'
@@ -9695,6 +9912,8 @@ def resolve_rapidseedbox(url: str) -> List[DownloadTask]:
     if is_browser_link:
         if parts.username is not None:
             raise _RapidSeedboxError('Paste the Swift File Browser URL without credentials in the address.')
+        if getattr(globals().get('rapidseedbox_transport'), 'value', 'sftp') == 'https':
+            return _resolve_rapidseedbox_https(parts, browser_path)
     elif not is_magnet and (parts.scheme != 'rapidseedbox' or parts.params or parts.query
                             or parts.fragment or parts.netloc not in ('', 'torrent')):
         raise _RapidSeedboxError('Use a Swift File Browser URL, rapidseedbox:///path, or rapidseedbox://torrent/HASH.')
@@ -9944,6 +10163,318 @@ def _rapidseedbox_transfer_file(task, settings, remote, final_path, read_ahead, 
     return final_path
 
 
+# --- SEEDHOST.EU ---
+_seedhost_secrets: Dict[str, str] = {}
+_SEEDHOST_TIMEOUT = (10, 30)
+_SEEDHOST_MAX_REDIRECTS = 5
+_SEEDHOST_SKIP_NAMES = frozenset({'.htaccess', '.htpasswd'})
+
+
+class _SeedhostError(RuntimeError):
+    """A diagnostic safe to display and store with the task."""
+
+
+def _seedhost_refresh_secrets():
+    """Read Colab Secrets on the notebook thread before starting workers."""
+    global _seedhost_secrets
+    _seedhost_secrets = {key: get_colab_secret('SEEDHOST_' + key) or ''
+                         for key, widget in seedhost_fields.items() if not widget.value}
+
+
+def _seedhost_value(key: str) -> str:
+    return seedhost_fields[key].value or _seedhost_secrets.get(key, '')
+
+
+def _seedhost_auth() -> Optional[Tuple[str, str]]:
+    username = _seedhost_value('USERNAME').strip()
+    password = _seedhost_value('PASSWORD')
+    if username and password:
+        return username, password
+    if username or password:
+        raise _SeedhostError('Enter both the Seedhost HTTP username and password in Settings or Colab Secrets.')
+    return None
+
+
+def _seedhost_link(url: str) -> bool:
+    """True for Seedhost.eu /<user>/downloads[...] URLs on a seedbox subdomain."""
+    try:
+        parts = urlparse(url)
+    except Exception:
+        return False
+    if parts.scheme not in ('http', 'https'):
+        return False
+    host = (parts.hostname or '').lower()
+    if not host.endswith('.seedhost.eu') or host in ('seedhost.eu', 'www.seedhost.eu'):
+        return False
+    if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)*\.seedhost\.eu', host):
+        return False
+    segments = [s for s in (parts.path or '').split('/') if s]
+    return len(segments) >= 2 and segments[1] == 'downloads'
+
+
+def _seedhost_parse_url(url: str) -> Tuple[str, str, str]:
+    """Validate a Seedhost HTTPS /<user>/downloads URL.
+
+    Returns (canonical_url, host, rel_path_under_downloads).
+    """
+    parts = urlparse(url)
+    if parts.scheme == 'http':
+        raise _SeedhostError('Use an HTTPS Seedhost URL so your HTTP credentials stay encrypted.')
+    if parts.scheme != 'https' or not _seedhost_link(url):
+        raise _SeedhostError('Use a Seedhost HTTPS /downloads/ URL (https://server.seedhost.eu/user/downloads/...).')
+    if parts.username is not None or parts.password is not None:
+        raise _SeedhostError('Paste the Seedhost URL without credentials in the address.')
+    if parts.params or parts.query:
+        raise _SeedhostError('Paste a direct Seedhost /downloads/ file or folder URL without query parameters.')
+    raw_path = unquote(parts.path or '')
+    if '\\' in raw_path or any(ord(c) < 32 for c in raw_path):
+        raise _SeedhostError('Seedhost URL contains an invalid file path.')
+    raw_segments = [s for s in raw_path.split('/') if s]
+    if any(s in ('.', '..') for s in raw_segments) or len(raw_segments) < 2 or raw_segments[1] != 'downloads':
+        raise _SeedhostError('Seedhost URL contains an invalid file path.')
+    host = (parts.hostname or '').lower()
+    netloc = f'{host}:{parts.port}' if parts.port and parts.port != 443 else host
+    trailing_slash = '/' if raw_path.endswith('/') else ''
+    encoded_path = '/' + '/'.join(quote(seg, safe="-._~!$&'()*+,;=:@") for seg in raw_segments) + trailing_slash
+    canonical_url = f'https://{netloc}{encoded_path}'
+    rel_path = '/'.join(raw_segments[2:])
+    return canonical_url, host, rel_path
+
+
+def _seedhost_request(session: requests.Session, method: str, url: str, host: str,
+                      auth: Optional[Tuple[str, str]], *, stream: bool = False):
+    """Issue a Seedhost HTTPS request, only following safe same-host HTTPS redirects."""
+    current_url = url
+    for _ in range(_SEEDHOST_MAX_REDIRECTS + 1):
+        try:
+            response = session.request(method, current_url, auth=auth, timeout=_SEEDHOST_TIMEOUT,
+                                       allow_redirects=False, stream=stream)
+        except requests.RequestException:
+            raise _SeedhostError('Could not connect to Seedhost. Check the URL and service status.') from None
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get('Location', '')
+            response.close()
+            if not location:
+                raise _SeedhostError(f'Seedhost returned an empty redirect (HTTP {response.status_code}).')
+            next_url = urljoin(current_url, location)
+            next_parts = urlparse(next_url)
+            if next_parts.scheme != 'https' or (next_parts.hostname or '').lower() != host:
+                raise _SeedhostError('Seedhost redirected outside the seedbox host; refusing to send credentials.')
+            current_url = next_url
+            continue
+        if response.status_code == 401:
+            response.close()
+            if auth is None:
+                raise _SeedhostError('Seedhost requires HTTP authentication. '
+                                     'Enter your HTTP username and password in Settings or Colab Secrets.')
+            raise _SeedhostError('Seedhost HTTP login failed (HTTP 401). '
+                                 'Check your HTTP username and password in Settings (from Client Area → HTTP details).')
+        if response.status_code == 403:
+            response.close()
+            raise _SeedhostError('Seedhost denied access (HTTP 403). Check the URL and your account permissions.')
+        if response.status_code == 404:
+            response.close()
+            raise _SeedhostError('File or folder not found on Seedhost (HTTP 404). Check the URL.')
+        if not 200 <= response.status_code < 300:
+            code = response.status_code
+            response.close()
+            raise _SeedhostError(f'Seedhost returned HTTP {code}. Check the URL and service status.')
+        return response, current_url
+    raise _SeedhostError('Seedhost returned too many redirects.')
+
+
+def _seedhost_parse_size(text: str) -> Optional[int]:
+    """Parse an optional file size token from an Apache or nginx directory listing row."""
+    if not text:
+        return None
+    # Strip dates like '20-Mar-2026 12:34' or '2026-03-20 12:34' so they aren't misread as sizes.
+    cleaned = re.sub(r'\b\d{1,2}-[A-Za-z]{3}-\d{4}\s+\d{2}:\d{2}(?::\d{2})?\b', ' ', text)
+    cleaned = re.sub(r'\b\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\b', ' ', cleaned)
+    unit_match = re.search(r'(?i)(?:^|\s)(\d+(?:\.\d+)?)\s*([KMGT])i?B?(?:\s|$)', cleaned)
+    if unit_match:
+        multipliers = {'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3, 'T': 1024 ** 4}
+        return int(float(unit_match.group(1)) * multipliers[unit_match.group(2).upper()])
+    int_match = re.search(r'(?:^|\s)(\d{1,15})(?:\s|$)', cleaned)
+    if int_match:
+        return int(int_match.group(1))
+    return None
+
+
+class _SeedhostIndexParser(HTMLParser):
+    """Extract (href, trailing_row_text) entries from Apache/nginx HTML directory listings."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.entries: List[Tuple[str, str]] = []
+        self._current_href: Optional[str] = None
+        self._in_link = False
+        self._trailing: List[str] = []
+
+    def _flush(self):
+        if self._current_href is not None:
+            self.entries.append((self._current_href, ' '.join(self._trailing)))
+            self._current_href = None
+            self._trailing = []
+
+    def handle_starttag(self, tag, attrs):
+        tag_l = tag.lower()
+        if tag_l == 'a':
+            self._flush()
+            href = dict(attrs).get('href')
+            if href is not None:
+                self._current_href = href.strip()
+                self._in_link = True
+        elif tag_l in ('tr', 'li', 'br', 'hr', 'p', 'div'):
+            self._flush()
+
+    def handle_endtag(self, tag):
+        tag_l = tag.lower()
+        if tag_l == 'a':
+            self._in_link = False
+        elif tag_l in ('tr', 'li', 'pre'):
+            self._flush()
+
+    def handle_data(self, data):
+        if self._current_href is not None and not self._in_link:
+            if '\n' in data:
+                first, _ = data.split('\n', 1)
+                if first.strip():
+                    self._trailing.append(first.strip())
+                self._flush()
+            elif data.strip():
+                self._trailing.append(data.strip())
+
+
+def _seedhost_parse_index(html_text: str, dir_url: str, host: str) -> Tuple[List[str], List[Tuple[str, Optional[int]]]]:
+    """Parse an Apache/nginx directory listing into (subdirs, [(file_url, size_bytes)])."""
+    parser = _SeedhostIndexParser()
+    parser.feed(html_text)
+    parser._flush()
+    subdirs: List[str] = []
+    files: List[Tuple[str, Optional[int]]] = []
+    seen = set()
+    for href, trailing in parser.entries:
+        if not href or href.startswith(('#', '?', 'javascript:', 'mailto:')):
+            continue
+        resolved = urljoin(dir_url, href)
+        parts = urlparse(resolved)
+        if (parts.scheme != 'https' or (parts.hostname or '').lower() != host
+                or parts.query or parts.params or parts.fragment):
+            continue
+        if not resolved.startswith(dir_url) or resolved == dir_url:
+            continue
+        rel = unquote(resolved[len(dir_url):])
+        if '\\' in rel or any(ord(c) < 32 for c in rel):
+            continue
+        rel_segments = [s for s in rel.split('/') if s]
+        if not rel_segments or any(s in ('.', '..') for s in rel_segments):
+            continue
+        if rel_segments[-1].lower() in _SEEDHOST_SKIP_NAMES:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if resolved.endswith('/'):
+            subdirs.append(resolved)
+        else:
+            files.append((resolved, _seedhost_parse_size(trailing)))
+    subdirs.sort(key=lambda u: unquote(u).casefold())
+    files.sort(key=lambda item: unquote(item[0]).casefold())
+    return subdirs, files
+
+
+def _seedhost_task(file_url: str, rel_path: str, size: Optional[int] = None) -> DownloadTask:
+    filename = _tb_contextual_filename(rel_path)
+    if not filename or filename in ('.', '..'):
+        raise _SeedhostError('Seedhost returned an unusable filename.')
+    if isinstance(size, int) and size >= 0:
+        display_name = f'{filename} ({size / (1024 ** 2):.1f} MB)'
+    else:
+        display_name = filename
+    return DownloadTask(url=file_url, original_url=file_url, filename=display_name,
+                        source='seedhost', link_type='seedhost',
+                        selected_by_default=not _tb_file_in_extras_folder(rel_path))
+
+
+def resolve_seedhost(url: str) -> List[DownloadTask]:
+    canonical_url, host, _ = _seedhost_parse_url(url)
+    auth = _seedhost_auth()
+    with requests.Session() as session:
+        response = None
+        try:
+            response, final_url = _seedhost_request(session, 'HEAD', canonical_url, host, auth)
+        except _SeedhostError as exc:
+            if 'HTTP 405' not in str(exc):
+                raise
+            response, final_url = _seedhost_request(session, 'GET', canonical_url, host, auth, stream=True)
+        with response:
+            content_type = (response.headers.get('Content-Type') or '').lower()
+            content_length = response.headers.get('Content-Length', '').strip()
+            file_size = int(content_length) if content_length.isdigit() else None
+
+        final_canonical, final_host, final_rel = _seedhost_parse_url(final_url)
+        is_dir = final_canonical.endswith('/') and 'text/html' in content_type
+        if not is_dir:
+            if not final_rel:
+                raise _SeedhostError('Seedhost URL does not point to a file or directory listing.')
+            return [_seedhost_task(final_canonical, final_rel, file_size)]
+
+        tasks: List[DownloadTask] = []
+        visited = set()
+        pending = [final_canonical]
+        while pending and not cancel_requested():
+            dir_url = pending.pop()
+            if dir_url in visited:
+                continue
+            visited.add(dir_url)
+            resp, resolved_dir = _seedhost_request(session, 'GET', dir_url, final_host, auth)
+            with resp:
+                dir_content_type = (resp.headers.get('Content-Type') or '').lower()
+                if 'text/html' not in dir_content_type:
+                    continue
+                body = resp.text
+            resolved_dir_canonical, _, _ = _seedhost_parse_url(resolved_dir)
+            if not resolved_dir_canonical.endswith('/'):
+                resolved_dir_canonical += '/'
+            subdirs, files = _seedhost_parse_index(body, resolved_dir_canonical, final_host)
+            for file_url, size in files:
+                file_canonical, _, file_rel = _seedhost_parse_url(file_url)
+                tasks.append(_seedhost_task(file_canonical, file_rel, size))
+            for subdir in reversed(subdirs):
+                if subdir not in visited:
+                    pending.append(subdir)
+        if not tasks and not cancel_requested():
+            raise _SeedhostError('No files were found at the Seedhost folder URL.')
+        return tasks
+
+
+def _seedhost_test_connection(b=None):
+    btn_seedhost_test.disabled = True
+    seedhost_status.value = 'Connecting…'
+    messages = []
+    try:
+        _seedhost_refresh_secrets()
+        test_url = _seedhost_value('URL').strip()
+        if not test_url:
+            raise _SeedhostError('Enter a Seedhost Downloads URL (https://server.seedhost.eu/user/downloads/) to test.')
+        canonical_url, host, _ = _seedhost_parse_url(test_url)
+        auth = _seedhost_auth()
+        with requests.Session() as session:
+            try:
+                response, _ = _seedhost_request(session, 'HEAD', canonical_url, host, auth)
+            except _SeedhostError as exc:
+                if 'HTTP 405' not in str(exc):
+                    raise
+                response, _ = _seedhost_request(session, 'GET', canonical_url, host, auth, stream=True)
+            response.close()
+        messages.append('Seedhost HTTPS connected.')
+    except _SeedhostError as exc:
+        messages.append(str(exc))
+    finally:
+        seedhost_status.value = '<br>'.join(html.escape(line) for message in messages
+                                            for line in message.splitlines())
+        btn_seedhost_test.disabled = False
+
 # --- PARALLEL DOWNLOAD WORKER ---
 def download_worker(task: DownloadTask, gofile_token: str, move_queue: Optional[queue.Queue] = None,
                     tb_key: str = "") -> DownloadTask:
@@ -9958,6 +10489,23 @@ def download_worker(task: DownloadTask, gofile_token: str, move_queue: Optional[
     try:
         download_url = task.url
         url_refresh = _tb_url_refresher(task, tb_key)
+        http_auth = None
+        extra_headers = None
+        if task.link_type == 'seedhost':
+            if check_duplicate_in_drive(_strip_size_suffix(task.filename)):
+                task.status = 'skipped'
+                return task
+            http_auth = _seedhost_auth()
+            task.filename = _strip_size_suffix(task.filename)
+        if task.link_type == 'rapidseedbox_https':
+            if check_duplicate_in_drive(_strip_size_suffix(task.filename)):
+                task.status = 'skipped'
+                return task
+            http_auth = _rapidseedbox_https_auth()
+            cookie_hdr = _rapidseedbox_https_cookie(f'https://{_url_host(task.url)}', http_auth)
+            if cookie_hdr:
+                extra_headers = {'Cookie': cookie_hdr}
+            task.filename = _strip_size_suffix(task.filename)
         if task.link_type == 'pikpak':
             if check_duplicate_in_drive(_strip_size_suffix(task.filename)):
                 task.status = 'skipped'
@@ -9990,7 +10538,8 @@ def download_worker(task: DownloadTask, gofile_token: str, move_queue: Optional[
             f = _download_rapidseedbox(task)
         else:
             f = download_with_aria2(download_url, task.filename, COLAB_ROOT, task.cookie, task_id=task.id,
-                                    update_bar=False, url_refresh=url_refresh, source=task.link_type)
+                                    update_bar=False, url_refresh=url_refresh, source=task.link_type,
+                                    http_auth=http_auth, extra_headers=extra_headers)
         if f is DUPLICATE_SKIP:
             task.status = "skipped"  # Already in Drive — not a failure, don't retry on resume
         elif f and move_queue is not None:
@@ -10027,7 +10576,7 @@ def download_worker(task: DownloadTask, gofile_token: str, move_queue: Optional[
         task.error = "Cancelled by user"
     except Exception as e:
         task.status = "failed"
-        task.error = (_redact_transfer_error(str(e)) if task.link_type in ('chauthanh', 'rapidseedbox') else
+        task.error = (_redact_transfer_error(str(e)) if task.link_type in ('chauthanh', 'rapidseedbox', 'rapidseedbox_https', 'seedhost') else
                       str(e)[:600] if task.link_type == 'pikpak' else str(e)[:100])
     if task.status == 'failed':
         with print_lock:
@@ -10096,6 +10645,8 @@ def _classify_url(url: str, has_debrid: bool) -> str:
         return 'rapidseedbox'
     if _url_host(url).endswith('.seedbox.vip') and _rapidseedbox_browser_link(urlparse(url)):
         return 'rapidseedbox'
+    if _url_host(url).endswith('.seedhost.eu') and _seedhost_link(url):
+        return 'seedhost'
     if url_matches_host(url, ('chauthanh.info',)):
         return 'chauthanh'
     if url.startswith('pikpak://') or _url_host(url) in ('mypikpak.com', 'www.mypikpak.com'):
@@ -10153,10 +10704,13 @@ def resolve_all_links(urls: List[str], session: requests.Session, tokens: dict, 
     has_debrid = bool((debrid_service == 'rd' and rd_key) or (debrid_service == 'tb' and tb_key))
     swift_magnets = getattr(globals().get('rapidseedbox_magnets'), 'value', False)
     swift_files = set()
+    seedhost_files = set()
 
     classified = [(url, _classify_url(url, has_debrid)) for url in urls]
     if any(kind == 'rapidseedbox' or (kind == 'magnet' and swift_magnets) for _, kind in classified):
         _rapidseedbox_refresh_secrets()
+    if any(kind == 'seedhost' for _, kind in classified):
+        _seedhost_refresh_secrets()
 
     # Kick off independent resolvers concurrently (keyed by position - URLs may repeat)
     futures = {}
@@ -10185,6 +10739,17 @@ def resolve_all_links(urls: List[str], session: requests.Session, tokens: dict, 
                     print(f'   ❌ RapidSeedbox: {exc}')
                 except (OSError, TypeError, ValueError, KeyError):
                     print('   ❌ RapidSeedbox could not read this file or torrent. Check the path and seedbox status.')
+            elif kind == 'seedhost':
+                try:
+                    for task in resolve_seedhost(url):
+                        key = _queue_task_key(task)
+                        if key not in seedhost_files:
+                            seedhost_files.add(key)
+                            parallel_tasks.append(task)
+                except _SeedhostError as exc:
+                    print(f'   ❌ Seedhost: {exc}')
+                except (OSError, TypeError, ValueError, KeyError):
+                    print('   ❌ Seedhost could not read this file or folder. Check the URL and seedbox status.')
             elif kind == 'transfer':
                 mega_urls.append(url)
             elif kind == 'mega':
@@ -11464,6 +12029,7 @@ btn_queue_start_subs.on_click(lambda b: start_from_queue(mode="subs_only"))
 btn_settings.on_click(toggle_settings)
 btn_settings_close.on_click(close_settings)
 btn_rapidseedbox_test.on_click(_rapidseedbox_test_connection)
+btn_seedhost_test.on_click(_seedhost_test_connection)
 btn_upload_cookies.on_click(upload_cookies)
 btn_clear_cookies.on_click(clear_cookies)
 btn_clear_history.on_click(request_clear_history)

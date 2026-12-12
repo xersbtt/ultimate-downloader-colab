@@ -2,15 +2,14 @@
 
 # Ultimate Downloader
 
-Download videos and files in Google Colab, save them to Google Drive, and organise shows and movies for Plex. It supports Gofile, Pixeldrain, Mega, YouTube, TorBox, Real-Debrid, PikPak, RapidSeedbox Swift, Châu Thành donor links, and many other sources.
+Download videos and files in Google Colab, save them to Google Drive, and organise shows and movies for Plex. It supports Gofile, Pixeldrain, Mega, YouTube, TorBox, Real-Debrid, PikPak, RapidSeedbox Swift, Seedhost.eu, Châu Thành donor links, and many other sources.
 
-**Current version on `main` is v7.4.** Resolve individual RapidSeedbox Swift file links and highlight queue rows independently of download checkboxes, including by mouse drag. See the [v7.4 release notes](CHANGELOG.md#v74).
+**Current version on `main` is v7.5.** Download directly over HTTPS (`aria2c`) from Seedhost.eu `/downloads/` directories and RapidSeedbox Swift Web File Browser URLs. See the [v7.5 release notes](CHANGELOG.md#v75).
 
-## What's new in v7.4
+## What's new in v7.5
 
-- **RapidSeedbox individual file links** resolve copied Swift Web File Browser `/view/…`, `/edit/…`, and `/api/files/cat?path=…` URLs alongside `/files/…` folder links.
-- **Independent queue highlighting and download checkboxes** let you highlight files for **Fix Match**, naming, routing, episode ordering, moving, or removal without changing which files are checked to download.
-- **Mouse drag-to-highlight** selects a contiguous range of rows by dragging across them (with `Ctrl/Cmd` + drag to add another range and auto-scroll near the edges of the queue box).
+- **Seedhost.eu HTTPS downloads** resolve `/downloads/` files and recursive Apache/nginx folders with HTTP Basic Auth and transfer directly via `aria2c` (8 connections per file).
+- **RapidSeedbox Swift HTTPS (`aria2c`) mode** transfers Web File Browser `/files/…`, `/view/…`, `/edit/…`, and `/api/files/cat?path=…` URLs directly over HTTPS using HTTP Basic Auth and automatic Filestash session cookies (no SFTP host or fingerprint needed), while keeping SFTP available in Settings.
 
 ## Get started
 
@@ -28,7 +27,7 @@ import requests; exec(requests.get("https://raw.githubusercontent.com/xersbtt/ul
 
 The code runs in Colab; you do not need to install anything on your computer. Colab sessions can end unexpectedly, so use **Resume Previous Session** when you return.
 
-The launcher loads the current script from `main`. If you already use it, restart your Colab runtime, rerun the cell, and look for **Ultimate Downloader v7.4**. If you pasted the full script into Colab, replace it with the [current script](ultimate_downloader.py) first.
+The launcher loads the current script from `main`. If you already use it, restart your Colab runtime, rerun the cell, and look for **Ultimate Downloader v7.5**. If you pasted the full script into Colab, replace it with the [current script](ultimate_downloader.py) first.
 
 To stay on a fixed release, replace `main` in the launcher URL with a [published release tag](https://github.com/xersbtt/ultimate-downloader-colab/releases).
 
@@ -42,7 +41,8 @@ Open **⚙️ Settings** to enter tokens, or save them in Colab's **Secrets** pa
 | Real-Debrid | `RD_TOKEN` | Premium hosts and magnets through Real-Debrid |
 | TorBox | `TB_TOKEN` | Premium hosts, magnets, and TorBox links |
 | PikPak | `PIKPAK_TOKEN` | PikPak shares and files in your own PikPak account |
-| RapidSeedbox Swift | `RAPIDSEEDBOX_HOST`, `RAPIDSEEDBOX_USERNAME`, `RAPIDSEEDBOX_PASSWORD`, `RAPIDSEEDBOX_HOST_KEY` | Import files from your seedbox over SFTP |
+| RapidSeedbox Swift | `RAPIDSEEDBOX_USERNAME`, `RAPIDSEEDBOX_PASSWORD` (and `RAPIDSEEDBOX_HOST`, `RAPIDSEEDBOX_HOST_KEY` for SFTP) | Import files from your seedbox over HTTPS (`aria2c`) or SFTP |
+| Seedhost.eu | `SEEDHOST_USERNAME`, `SEEDHOST_PASSWORD`, `SEEDHOST_URL` (optional) | Download files and folders from your Seedhost HTTPS `/downloads/` directory |
 | TMDB | `TMDB_API_KEY` | Better names, years, anime routing, and season matching |
 | FShare | `FSHARE_EMAIL` and `FSHARE_PASSWORD` | FShare VIP links |
 | Châu Thành | `CHAUTHANH_PHPSESSID` | Reuse your PC supporter login without installing a Colab browser |
@@ -58,7 +58,13 @@ Choose **Real-Debrid**, **TorBox**, or **None** with the **Debrid** selector. Yo
 
 Use `rapidseedbox://torrent/HASH` to import a torrent already in qBittorrent, including a `.torrent` file added in its Web UI. Copy the info hash from qBittorrent's **General** panel. If the panel shows both v1 and v2 hashes, use the magnet link or try the v2 hash first. If a torrent is still downloading when the worker's 30-minute wait ends, use **Retry Failed** after it finishes. Files stay on Swift for seeding. Resume and Retry reuse the local partial within the same Colab runtime, and the saved queue keeps the remote file reference if the runtime restarts. Swift credentials are read from Colab Secrets or the current settings fields and are excluded from Drive settings and saved queues.
 
-By default, Swift uses two SFTP connections per file when at least 32 MiB remains to transfer. To compare speeds on your seedbox, change **SFTP connections per file** to **1** under **Settings → RapidSeedbox Swift**. If a parallel read fails, the app can continue from the saved bytes with one connection.
+By default, Swift Web File Browser URLs use **Transfer mode: HTTPS (aria2c)** (8 connections per file with HTTP Basic Auth and automatic Filestash session cookies — no SFTP host or fingerprint needed). Switch **Transfer mode** to **SFTP** under **Settings → RapidSeedbox Swift** to use SFTP instead (SFTP uses two connections per file when at least 32 MiB remains). `rapidseedbox://` paths and qBittorrent torrents continue to use SFTP.
+
+### Seedhost.eu setup
+
+1. Open **Settings → Seedhost.eu**. Enter your HTTP username and password from your Seedhost Client Area (**My Services → Information → HTTP details**), or add `SEEDHOST_USERNAME` and `SEEDHOST_PASSWORD` in Colab Secrets.
+2. *(Optional)* Enter your `https://<server>.seedhost.eu/<user>/downloads/` URL in **Downloads URL** (or `SEEDHOST_URL` in Colab Secrets) and click **Test connection** to verify your credentials.
+3. Paste any Seedhost HTTPS `/downloads/` file or folder URL into **Links** and click **Resolve Links**. Folder URLs recursively list all files in subfolders (deselecting `Extras` folders by default) and transfer directly over HTTPS using `aria2c` (8 connections per file) with HTTP Basic Auth. Credentials stay in runtime memory and are excluded from Drive settings and saved queues.
 
 ### PikPak setup
 
